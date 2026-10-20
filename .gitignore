@@ -13,3 +13,6 @@ build/
 htmlcov/
 .DS_Store
 .idea/
+!.env.example
+.vscode/
+local.session.sql
