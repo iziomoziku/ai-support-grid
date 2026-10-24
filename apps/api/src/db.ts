@@ -1,12 +1,5 @@
 import { Pool } from "pg";
-
-const requireEnv = (name: string) => {
-  const value = process.env[name];
-  if (!value) {
-    throw new Error(`missing environment variable ${name}`);
-  }
-  return value;
-};
+import { errorCode, requireEnv } from "./config.ts";
 
 export class Database {
   private pool: Pool;
@@ -19,14 +12,29 @@ export class Database {
       password: requireEnv("DB_PASSWORD"),
       port: Number(requireEnv("DB_PORT")),
     });
+    this.pool.on("error", (error) =>
+      console.error("postgres idle client error", { code: errorCode(error) }),
+    );
+  }
+
+  async ping() {
+    await this.pool.query("select 1");
   }
 
   async save(query: string, values: any[]) {
-    try {
-      await this.pool.query(query, values);
-    } catch (error) {
-      throw error;
-    }
+    return await this.pool.query(query, values);
+  }
+
+  async get(query: string, values: unknown[] = []) {
+    return await this.pool.query(query, values);
+  }
+
+  async update(query: string, values: unknown[] = []) {
+    return await this.pool.query(query, values);
+  }
+
+  async close() {
+    await this.pool.end();
   }
 }
 

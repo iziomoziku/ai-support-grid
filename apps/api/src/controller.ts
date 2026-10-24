@@ -1,14 +1,13 @@
 import { type Request, type Response } from "express";
 import { bodyParser } from "./parse-body.ts";
-import type { CustomerRequest, SaveTicket } from "./types.ts";
+import type { CustomerRequest, TicketService } from "./types.ts";
 
 export class Controller {
-  private saveTicket: SaveTicket;
-  constructor(saveTicket: SaveTicket) {
-    this.saveTicket = saveTicket;
+  private ticket: TicketService;
+  constructor(ticket: TicketService) {
+    this.ticket = ticket;
   }
 
-  // Arrow function so `this` stays bound when Express calls it as a plain route handler
   execute = async (req: Request, res: Response) => {
     if (!req.body) {
       return res.status(400).json({
@@ -24,9 +23,16 @@ export class Controller {
         message: message,
       });
 
-    const ticketId = await this.saveTicket(customerRequest);
+    const result = await this.ticket.saveTicket(customerRequest);
 
-    if (!ticketId) {
+    if (result.outcome === "duplicate") {
+      return res.status(409).json({
+        error: "Conflict",
+        message: "a ticket already exists for this provider_message_id",
+      });
+    }
+
+    if (result.outcome === "failed") {
       return res.status(500).json({
         message: "could not save ticket, please try again",
       });
@@ -34,7 +40,7 @@ export class Controller {
 
     return res.status(201).json({
       message: "email received",
-      ticketId,
+      ticketId: result.ticketId,
     });
   };
 }

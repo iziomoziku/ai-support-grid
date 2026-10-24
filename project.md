@@ -26,7 +26,7 @@ The repository already exists and contains the initial service structure.
 
 The Node.js API foundation has been coded, but it must be verified before it is marked complete.
 
-**As of 2026-10-19:** Steps 1 and 2 are complete. Step 3 (local infrastructure) is next.
+**As of 2026-10-23:** Steps 1–4 are complete. Step 5 (BullMQ queue processing) is next.
 
 Do not assume a task is complete because files exist. Verify its implementation, run relevant tests, inspect errors, and provide evidence.
 
@@ -221,58 +221,146 @@ Do not move forward until the existing API foundation has been verified.
 
 ---
 
-## Step 3 — Establish Local Infrastructure
+## Step 3 — Establish Local Infrastructure ✅ COMPLETE (2026-10-20)
 
 **Goal:** Run the supporting services needed by the application.
 
 ### Tasks
 
-- [ ] Configure Docker Compose for Redis and PostgreSQL.
-- [ ] Enable pgvector if it is not already enabled.
-- [ ] Configure persistent storage for PostgreSQL.
-- [ ] Add health checks and service readiness checks where appropriate.
-- [ ] Configure environment variables for database and Redis connections.
-- [ ] Ensure local development credentials are not used as production credentials.
-- [ ] Document startup, shutdown, and troubleshooting commands.
-- [ ] Verify that the Node.js services can connect to Redis and PostgreSQL.
+- [x] Configure Docker Compose for Redis and PostgreSQL.
+- [x] Enable pgvector if it is not already enabled.
+- [x] Configure persistent storage for PostgreSQL.
+- [x] Add health checks and service readiness checks where appropriate.
+- [x] Configure environment variables for database and Redis connections.
+- [x] Ensure local development credentials are not used as production credentials.
+- [x] Document startup, shutdown, and troubleshooting commands.
+- [x] Verify that the Node.js services can connect to Redis and PostgreSQL.
 
 ### Acceptance Criteria
 
-- [ ] Redis starts and accepts connections.
-- [ ] PostgreSQL starts and accepts connections.
-- [ ] Data persists across ordinary container restarts.
-- [ ] Services are configured through environment variables.
-- [ ] Connection failures are reported clearly.
-- [ ] A new developer can start the infrastructure using the README.
+- [x] Redis starts and accepts connections.
+- [x] PostgreSQL starts and accepts connections.
+- [x] Data persists across ordinary container restarts.
+- [x] Services are configured through environment variables.
+- [x] Connection failures are reported clearly.
+- [x] A new developer can start the infrastructure using the README.
+
+### Completion Evidence (2026-10-20)
+
+**Changes**
+
+- `infrastructure/docker-compose.yml`: both services bound to `127.0.0.1`; health checks (`pg_isready`, `redis-cli ping`); Redis runs with `--appendonly yes`; service renamed `cache` → `redis`; Postgres mounts init scripts (`infrastructure/postgres/init/01-extensions.sql` enables `vector`, `apps/api/db.sql` creates the tables) that run on an empty volume.
+- `infrastructure/.env.example` added with local-only placeholder credentials and a warning not to reuse them in production. `infrastructure/.env` and `apps/api/.env` are gitignored.
+- API: new `src/config.ts` (`requireEnv`, `errorCode`) and `src/redis.ts` (ioredis client). `REDIS_URL` is required. `server.ts` checks Postgres (`select 1`) and Redis before listening, logs `startup failed: <service> unreachable { code }` and exits 1 on failure, and closes the server, Redis and the pool on SIGINT/SIGTERM.
+- Redis retry policy (`redisRetryDelay`): gives up after 5 attempts if it never connected; once connected, retries forever with backoff capped at 2s.
+- `db.ts`: `pool.on("error")` listener (fixes the crash on Postgres restart); it and all new logs record only the error code.
+- README: first-time infrastructure setup, commands, troubleshooting, `REDIS_URL`, startup/failure behaviour; ticket journey diagram fenced.
+
+**Checks executed**
+
+| Check | Result |
+| --- | --- |
+| `npm run typecheck` | Pass |
+| `npm test` | 26/26 pass (adds `config.test.ts`, `redis.test.ts`) |
+| `docker compose config -q` | Valid |
+| `infra:ps` | Both `(healthy)`, both on `127.0.0.1` only |
+| `CONFIG GET appendonly` | `yes` |
+| Init scripts on an empty volume (throwaway `pgvector/pgvector:pg17` container with the same mounts) | Both scripts ran; `vector`, `tickets`, `users` exist |
+| Postgres container recreated on the existing volume | Existing rows kept |
+| API start, `POST /tickets`, SIGINT | 201, then clean shutdown, exit 0 |
+| Unreachable Redis at startup | `startup failed: redis unreachable { code: 'ECONNREFUSED' }`, exit 1, never listens |
+| Unreachable Postgres / wrong password at startup | `postgres unreachable` with `ECONNREFUSED` / `28P01`, exit 1 |
+| Missing `REDIS_URL` | `missing environment variable REDIS_URL` |
+| `docker stop local_redis` for 8s while running | API stayed up, `POST /tickets` 201, reconnected after `docker start` |
+| `docker restart local_postgres` while running | API stayed up (logged `57P01`), next `POST /tickets` 201 |
+
+**Limitations**
+
+- The fresh-volume path was verified with `docker run` and the same mounts, not by running `infra:up` against a deleted volume (that would have wiped the existing local data).
+- No HTTP readiness endpoint yet; `/health` is liveness only. Dependencies are checked at startup. Revisit in Step 5, when request handling starts depending on Redis.
+- `db.sql` is still a hand-written schema; Step 4 replaces it with migrations.
 
 ---
 
-## Step 4 — Implement the Database Schema and Persistence
+## Step 4 — Implement the Database Schema and Persistence ✅ COMPLETE (2026-10-23)
 
 **Goal:** Store support tickets, processing history, and response drafts durably.
 
 ### Tasks
 
-- [ ] Select or verify the database access library.
-- [ ] Create version-controlled database migrations.
-- [ ] Create a tickets table.
-- [ ] Store the sender, subject, message body, provider message ID, and timestamps.
-- [ ] Define the ticket processing statuses.
-- [ ] Create a ticket events table for significant workflow transitions and failures.
-- [ ] Create a drafts table for generated responses and review decisions.
-- [ ] Add appropriate foreign keys, indexes, and uniqueness constraints.
-- [ ] Implement database operations through a service or repository layer.
-- [ ] Add tests for persistence and duplicate-record handling.
+- [x] Select or verify the database access library.
+- [x] Create version-controlled database migrations.
+- [x] Create a tickets table.
+- [x] Store the sender, subject, message body, provider message ID, and timestamps.
+- [x] Define the ticket processing statuses.
+- [x] Create a ticket events table for significant workflow transitions and failures.
+- [x] Create a drafts table for generated responses and review decisions.
+- [x] Add appropriate foreign keys, indexes, and uniqueness constraints.
+- [x] Implement database operations through a service or repository layer.
+- [x] Add tests for persistence and duplicate-record handling.
 
 ### Acceptance Criteria
 
-- [ ] Database migrations run successfully on a clean database.
-- [ ] A ticket can be created and retrieved.
-- [ ] Ticket status changes persist.
-- [ ] Draft responses can be stored and retrieved.
-- [ ] Duplicate provider message IDs cannot create duplicate tickets.
-- [ ] Database errors are handled appropriately.
-- [ ] Tests verify the persistence behaviour.
+- [x] Database migrations run successfully on a clean database.
+- [x] A ticket can be created and retrieved.
+- [x] Ticket status changes persist.
+- [x] Draft responses can be stored and retrieved.
+- [x] Duplicate provider message IDs cannot create duplicate tickets.
+- [x] Database errors are handled appropriately.
+- [x] Tests verify the persistence behaviour.
+
+### Completion Evidence (2026-10-23)
+
+**Changes**
+
+- Database access: `pg` (pool in `src/db.ts`) and `node-pg-migrate` for SQL migrations in `apps/api/migrations/`. The hand-written `apps/api/db.sql` is deleted; Docker's init script now only enables `vector`.
+- Schema (9 migrations):
+  - `tickets`: sender, subject, body, `provider_message_id` (unique), `status` (`CHECK` constraint), `created_at`, `updated_at`.
+  - `ticket_events`: append-only history of status changes.
+  - `drafts`: generated replies plus review fields; FK to `tickets` (`on delete cascade`) and to `users` (`on delete set null`).
+  - `users`: uuid primary key.
+  - Indexes on `drafts(ticket_id)` and `ticket_events(ticket_id)`.
+- Statuses and allowed transitions are defined in `src/types.ts`: `received → queued → processing → draft_ready | failed`, and `failed → queued`.
+- Service layer:
+  - `Ticket` (`saveTicket`, `getTicket`, `updateTicket`) and `Draft` (`saveDraft`, `getDraft`).
+  - `updateTicket` validates the transition, then updates the ticket and inserts its `ticket_events` row in one statement. The update is guarded on the status it read (`... and status = $3`): if another writer changed the status first, nothing is written and the result is `conflict`.
+- Error handling: database errors map to results; logs contain only the error code.
+  - `23505` → `duplicate`
+  - `23503` → `foreign_key_violation`
+  - anything else → `failed`
+  - malformed ids are rejected before querying.
+- Tests:
+  - unit tests for `Ticket.updateTicket` and the new `draft-use-case.test.ts`; `app.test.ts` updated for `createApp({ ticket, draft })`.
+  - new `test/persistence.test.ts`, run with `npm run test:integration`. Each run recreates `<DB_NAME>_test` and applies every migration. The name must end in `_test`, because the database is dropped.
+- README: migration setup and commands, `DATABASE_URL`/`TEST_DB_NAME`, table overview, status lifecycle, `provider_message_id` and 409 on `POST /tickets`, `test:integration`; stale `db.sql` instructions removed.
+
+**Checks executed**
+
+| Check | Result |
+| --- | --- |
+| `npm run typecheck` | Pass |
+| `npm test` | 50/50 pass |
+| `npm run test:integration` (real Postgres, fresh database) | 15/15 pass |
+| Migrations on a clean database | All 9 files applied in order; 5 tables; FK indexes present (integration test) |
+| Ticket create → get | Round trip with all fields, default `received`, timestamps |
+| Duplicate `provider_message_id` | Sequential: `duplicate`; 5 concurrent: 1 `created`, 4 `duplicate`, 1 row. Same sender with different ids: 2 tickets |
+| Status changes | Full lifecycle persists, `updated_at` advances, 6 matching `ticket_events` rows; disallowed transition changes nothing |
+| Status race (stale read simulated) | `conflict`, status left as the other writer set it, no event written |
+| Unknown status written directly | Rejected by Postgres (`23514`) |
+| Drafts | Stored and retrieved by returned `draft_id`; unknown ticket → `foreign_key_violation`, no row |
+| Database error | Over-long subject → `failed`, logs `22001` only, no customer data |
+| Tests catch regressions (each change made on a scratch copy) | Dropping the unique constraint, the status guard, the index migration, or writing a wrong `from_status` each failed the matching integration tests |
+| `npm run migrate:up -- --dry-run` with only `.env` | Reads `DATABASE_URL` from `.env` |
+
+**Limitations**
+
+- Down migrations aren't written; `migrate:down` fails with `User has disabled down migration`.
+- No `ticket_created` event: history starts at the first status change. `ticket_events` has no `on delete` rule, so deleting a ticket with events fails (`23503`), while `drafts` cascade. Decide on one rule before data deletion is needed.
+- No `CHECK` constraint on `drafts.review_status` or `ticket_events.event_type`.
+- `pg` is listed under `devDependencies` but is needed at runtime; a production install (`npm ci --omit=dev`) would leave it out. Move it before building the Docker image.
+- `getTicket` does not validate the id itself (the HTTP controller does); the Step 5 worker should pass only ids it created.
+- `POST /get_tickets` (saves a draft) is kept for manual testing and has no validation or auth; keep it out of production.
+- Integration tests are not yet run in CI.
 
 ---
 

@@ -4,19 +4,32 @@ import { once } from "node:events";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createApp } from "./app.ts";
-import type { CustomerRequest, SaveTicket } from "./types.ts";
+import type {
+  CustomerRequest,
+  DraftService,
+  GetTicketResult,
+  SaveTicketResult,
+  TicketService,
+} from "./types.ts";
 
 const validRequest: CustomerRequest = {
   email: "customer@example.com",
   subject: "Where is my order?",
   message: "I ordered a lamp last week and it has not arrived.",
+  provider_message_id: "msg-001",
 };
 
 let server: Server | undefined;
 
-// Starts the real app on a random free port with the given saveTicket fake
-const start = async (saveTicket: SaveTicket) => {
-  server = createApp(saveTicket).listen(0);
+const unused = async (): Promise<never> => {
+  throw new Error("not expected in this test");
+};
+
+const unusedDrafts: DraftService = { saveDraft: unused, getDraft: unused };
+
+// Starts the real app on a random free port with the given service fakes
+const start = async (ticket: TicketService, draft = unusedDrafts) => {
+  server = createApp({ ticket, draft }).listen(0);
   await once(server, "listening");
   const { port } = server.address() as AddressInfo;
   return `http://127.0.0.1:${port}`;
@@ -37,19 +50,26 @@ const postTicket = (baseUrl: string, body: string) =>
     body,
   });
 
-// Records every call so tests can check whether the database layer was reached
-const recordingSaveTicket = (result = "ticket-123") => {
+// Records every save so tests can check whether the database layer was reached
+const recordingTickets = ({
+  save = { outcome: "created", ticketId: "ticket-123" },
+  get = { outcome: "not_found" },
+}: { save?: SaveTicketResult; get?: GetTicketResult } = {}) => {
   const calls: CustomerRequest[] = [];
-  const saveTicket: SaveTicket = async (ticket) => {
-    calls.push(ticket);
-    return result;
+  const ticket: TicketService = {
+    saveTicket: async (request) => {
+      calls.push(request);
+      return save;
+    },
+    getTicket: async () => get,
+    updateTicket: unused,
   };
-  return { calls, saveTicket };
+  return { calls, ticket };
 };
 
 describe("GET /health", () => {
   it("returns 200 with status ok", async () => {
-    const baseUrl = await start(recordingSaveTicket().saveTicket);
+    const baseUrl = await start(recordingTickets().ticket);
 
     const res = await fetch(`${baseUrl}/health`);
 
@@ -60,7 +80,7 @@ describe("GET /health", () => {
 
 describe("unknown routes", () => {
   it("return a JSON 404", async () => {
-    const baseUrl = await start(recordingSaveTicket().saveTicket);
+    const baseUrl = await start(recordingTickets().ticket);
 
     const res = await fetch(`${baseUrl}/does-not-exist`);
 
@@ -74,8 +94,8 @@ describe("unknown routes", () => {
 
 describe("POST /tickets", () => {
   it("saves a valid request and returns 201 with the ticket id", async () => {
-    const { calls, saveTicket } = recordingSaveTicket("ticket-123");
-    const baseUrl = await start(saveTicket);
+    const { calls, ticket } = recordingTickets();
+    const baseUrl = await start(ticket);
 
     const res = await postTicket(baseUrl, JSON.stringify(validRequest));
 
@@ -129,6 +149,21 @@ describe("POST /tickets", () => {
       message: "message must be at most 50000 characters",
     },
     {
+      name: "missing provider_message_id",
+      body: { ...validRequest, provider_message_id: undefined },
+      message: "invalid provider_message_id",
+    },
+    {
+      name: "blank provider_message_id",
+      body: { ...validRequest, provider_message_id: "  " },
+      message: "invalid provider_message_id",
+    },
+    {
+      name: "provider_message_id too long",
+      body: { ...validRequest, provider_message_id: "p".repeat(256) },
+      message: "provider_message_id must be at most 255 characters",
+    },
+    {
       name: "array instead of object",
       body: [],
       message: "invalid email",
@@ -137,8 +172,8 @@ describe("POST /tickets", () => {
 
   for (const { name, body, message } of invalidBodies) {
     it(`rejects ${name} with 400`, async () => {
-      const { calls, saveTicket } = recordingSaveTicket();
-      const baseUrl = await start(saveTicket);
+      const { calls, ticket } = recordingTickets();
+      const baseUrl = await start(ticket);
 
       const res = await postTicket(baseUrl, JSON.stringify(body));
 
@@ -149,8 +184,8 @@ describe("POST /tickets", () => {
   }
 
   it("accepts a long message within the limit", async () => {
-    const { saveTicket } = recordingSaveTicket();
-    const baseUrl = await start(saveTicket);
+    const { ticket } = recordingTickets();
+    const baseUrl = await start(ticket);
 
     const res = await postTicket(
       baseUrl,
@@ -161,8 +196,8 @@ describe("POST /tickets", () => {
   });
 
   it("rejects malformed JSON with 400", async () => {
-    const { calls, saveTicket } = recordingSaveTicket();
-    const baseUrl = await start(saveTicket);
+    const { calls, ticket } = recordingTickets();
+    const baseUrl = await start(ticket);
 
     const res = await postTicket(baseUrl, "{bad json");
 
@@ -175,8 +210,8 @@ describe("POST /tickets", () => {
   });
 
   it("rejects a request with no JSON body with 400", async () => {
-    const { calls, saveTicket } = recordingSaveTicket();
-    const baseUrl = await start(saveTicket);
+    const { calls, ticket } = recordingTickets();
+    const baseUrl = await start(ticket);
 
     const res = await fetch(`${baseUrl}/tickets`, { method: "POST" });
 
@@ -188,8 +223,24 @@ describe("POST /tickets", () => {
     assert.equal(calls.length, 0);
   });
 
+  it("returns 409 when the provider_message_id already exists", async () => {
+    const baseUrl = await start(
+      recordingTickets({ save: { outcome: "duplicate" } }).ticket,
+    );
+
+    const res = await postTicket(baseUrl, JSON.stringify(validRequest));
+
+    assert.equal(res.status, 409);
+    assert.deepEqual(await res.json(), {
+      error: "Conflict",
+      message: "a ticket already exists for this provider_message_id",
+    });
+  });
+
   it("returns 500 when the ticket cannot be saved", async () => {
-    const baseUrl = await start(async () => undefined);
+    const baseUrl = await start(
+      recordingTickets({ save: { outcome: "failed" } }).ticket,
+    );
 
     const res = await postTicket(baseUrl, JSON.stringify(validRequest));
 
@@ -201,8 +252,11 @@ describe("POST /tickets", () => {
 
   it("returns a generic 500 without internal details when saving throws", async (t) => {
     t.mock.method(console, "error", () => {});
-    const baseUrl = await start(async () => {
-      throw new Error("connect ECONNREFUSED 10.0.0.5:5432");
+    const baseUrl = await start({
+      ...recordingTickets().ticket,
+      saveTicket: async () => {
+        throw new Error("connect ECONNREFUSED 10.0.0.5:5432");
+      },
     });
 
     const res = await postTicket(baseUrl, JSON.stringify(validRequest));

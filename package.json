@@ -1,0 +1,10 @@
+{
+  "name": "ai-support-grid",
+  "private": true,
+  "scripts": {
+    "infra:up": "docker compose -f infrastructure/docker-compose.yml up -d",
+    "infra:down": "docker compose -f infrastructure/docker-compose.yml down",
+    "infra:ps": "docker compose -f infrastructure/docker-compose.yml ps",
+    "infra:logs": "docker compose -f infrastructure/docker-compose.yml logs -f"
+  }
+}
