@@ -1,4 +1,5 @@
 import { type Request, type Response } from "express";
+import { v4 as uuidv4 } from "uuid";
 import type { DraftService } from "./types.ts";
 
 export class DraftController {
@@ -10,7 +11,11 @@ export class DraftController {
   execute = async (req: Request, res: Response) => {
     const { draft, ticket_id } = req.body;
 
-    const result = await this.draft.saveDraft(draft, ticket_id);
+    const result = await this.draft.saveDraft(
+      draft,
+      ticket_id,
+      `manual-${uuidv4()}`,
+    );
 
     console.log(result);
 

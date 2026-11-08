@@ -1,46 +1,14 @@
 import { after, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import pg from "pg";
-import { runner } from "node-pg-migrate";
 import { errorCode, requireEnv } from "../src/config.ts";
 import type { CustomerRequest } from "../src/types.ts";
+import { createTestDatabase, MIGRATIONS_DIR } from "./setup-db.ts";
 
 // Runs against a real Postgres. Each run drops and recreates a throwaway
-// database, applies every migration to it, then points the app's db at it.
-const MIGRATIONS_DIR = fileURLToPath(new URL("../migrations", import.meta.url));
-const TEST_DB = process.env.TEST_DB_NAME ?? `${requireEnv("DB_NAME")}_test`;
+// database and applies every migration to it.
+await createTestDatabase(process.env.TEST_DB_NAME ?? `${requireEnv("DB_NAME")}_test`);
 
-// The database is dropped on every run, so refuse anything that isn't clearly a test db
-if (!TEST_DB.endsWith("_test")) {
-  throw new Error(`refusing to use ${TEST_DB}: test database name must end with _test`);
-}
-
-const connection = {
-  user: requireEnv("DB_USER"),
-  host: requireEnv("DB_HOST"),
-  password: requireEnv("DB_PASSWORD"),
-  port: Number(requireEnv("DB_PORT")),
-};
-
-const admin = new pg.Client({ ...connection, database: requireEnv("DB_NAME") });
-await admin.connect();
-const testDbIdent = admin.escapeIdentifier(TEST_DB);
-await admin.query(`drop database if exists ${testDbIdent} with (force)`);
-await admin.query(`create database ${testDbIdent}`);
-await admin.end();
-
-await runner({
-  databaseUrl: { ...connection, database: TEST_DB },
-  dir: MIGRATIONS_DIR,
-  direction: "up",
-  migrationsTable: "pgmigrations",
-  log: () => {},
-});
-
-// db.ts reads DB_NAME when it is imported, so import the app only after switching it
-process.env.DB_NAME = TEST_DB;
 const { db } = await import("../src/db.ts");
 const { Ticket } = await import("../src/ticket-use-case.ts");
 const { Draft } = await import("../src/draft-use-case.ts");
@@ -64,8 +32,8 @@ const newRequest = (overrides: Partial<CustomerRequest> = {}): CustomerRequest =
 
 const createTicket = async (ticket: InstanceType<typeof Ticket>) => {
   const result = await ticket.saveTicket(newRequest());
-  assert.equal(result.outcome, "created");
-  return result.outcome === "created" ? result.ticketId : "";
+  assert.equal(result.result, "created");
+  return result.data?.ticketId ?? "";
 };
 
 const ticketRow = async (ticketId: string) =>
@@ -99,7 +67,7 @@ describe("migrations", () => {
 
   it("index the ticket_id foreign key columns", async () => {
     const { rows } = await db.get(
-      "select tablename from pg_indexes where tablename in ('drafts', 'ticket_events') and indexdef like '%(ticket_id)%' order by tablename",
+      "select tablename from pg_indexes where tablename in ('drafts', 'ticket_events') and indexdef like '%(ticket_id%' order by tablename",
     );
     assert.deepEqual(
       rows.map((row) => row.tablename),
@@ -114,12 +82,12 @@ describe("tickets", () => {
     const request = newRequest();
 
     const saved = await ticket.saveTicket(request);
-    assert.equal(saved.outcome, "created");
-    const ticketId = saved.outcome === "created" ? saved.ticketId : "";
+    assert.equal(saved.result, "created");
+    const ticketId = saved.data?.ticketId ?? "";
 
     const found = await ticket.getTicket(ticketId);
-    assert.equal(found.outcome, "found");
-    const row = found.outcome === "found" ? found.ticket : undefined;
+    assert.equal(found.result, "found");
+    const row = found.data;
     assert.equal(row?.ticket_id, ticketId);
     assert.equal(row?.email, request.email);
     assert.equal(row?.subject, request.subject);
@@ -135,17 +103,17 @@ describe("tickets", () => {
 
     const result = await ticket.getTicket("00000000-0000-4000-8000-000000000000");
 
-    assert.deepEqual(result, { outcome: "not_found" });
+    assert.deepEqual(result, { result: "not_found" });
   });
 
   it("does not create a second ticket for a duplicate provider_message_id", async () => {
     const ticket = new Ticket(db);
     const request = newRequest();
 
-    assert.equal((await ticket.saveTicket(request)).outcome, "created");
+    assert.equal((await ticket.saveTicket(request)).result, "created");
     assert.deepEqual(
       await ticket.saveTicket({ ...request, subject: "different content" }),
-      { outcome: "duplicate" },
+      { result: "duplicate" },
     );
 
     const { rows } = await db.get(
@@ -163,7 +131,7 @@ describe("tickets", () => {
       Array.from({ length: 5 }, () => ticket.saveTicket(request)),
     );
 
-    const outcomes = results.map((result) => result.outcome).sort();
+    const outcomes = results.map((result) => result.result).sort();
     assert.deepEqual(outcomes, ["created", "duplicate", "duplicate", "duplicate", "duplicate"]);
     const { rows } = await db.get("select count(*)::int as count from tickets");
     assert.equal(rows[0].count, 1);
@@ -185,7 +153,7 @@ describe("tickets", () => {
 
     const result = await ticket.saveTicket(newRequest({ subject: "s".repeat(300) }));
 
-    assert.deepEqual(result, { outcome: "failed" });
+    assert.deepEqual(result, { result: "failed" });
     const logged = JSON.stringify(logError.mock.calls[0]?.arguments);
     assert.match(logged, /22001/);
     assert.doesNotMatch(logged, /customer@example\.com|refund order/);
@@ -269,7 +237,7 @@ describe("drafts", () => {
     const ticketId = await createTicket(new Ticket(db));
     const draft = new Draft(db);
 
-    const saved = await draft.saveDraft("Your refund is on its way.", ticketId);
+    const saved = await draft.saveDraft("Your refund is on its way.", ticketId, "job-1");
     assert.equal(saved.result, "created");
 
     const found = await draft.getDraft(saved.data ?? "");
@@ -282,10 +250,37 @@ describe("drafts", () => {
     assert.deepEqual(rows, [{ ticket_id: ticketId, review_status: "pending" }]);
   });
 
+  it("are stored once per job, but a ticket can have drafts from several jobs", async () => {
+    const ticketId = await createTicket(new Ticket(db));
+    const draft = new Draft(db);
+
+    assert.equal((await draft.saveDraft("first", ticketId, "job-1")).result, "created");
+    assert.deepEqual(await draft.saveDraft("retry", ticketId, "job-1"), { result: "duplicate" });
+    assert.equal((await draft.saveDraft("regenerated", ticketId, "job-2")).result, "created");
+
+    const { rows } = await db.get(
+      "select draft, job_id from drafts where ticket_id = $1 order by created_at, job_id",
+      [ticketId],
+    );
+    assert.deepEqual(rows, [
+      { draft: "first", job_id: "job-1" },
+      { draft: "regenerated", job_id: "job-2" },
+    ]);
+  });
+
+  it("require a job id", async () => {
+    const ticketId = await createTicket(new Ticket(db));
+
+    await assert.rejects(
+      db.save("insert into drafts (ticket_id, draft) values ($1, 'no job')", [ticketId]),
+      (error) => errorCode(error) === "23502",
+    );
+  });
+
   it("are not stored for a ticket that does not exist", async () => {
     const draft = new Draft(db);
 
-    const result = await draft.saveDraft("orphan", "00000000-0000-4000-8000-000000000000");
+    const result = await draft.saveDraft("orphan", "00000000-0000-4000-8000-000000000000", "job-1");
 
     assert.deepEqual(result, { result: "foreign_key_violation" });
     const { rows } = await db.get("select count(*)::int as count from drafts");
@@ -298,5 +293,36 @@ describe("drafts", () => {
     const result = await draft.getDraft("00000000-0000-4000-8000-000000000000");
 
     assert.deepEqual(result, { result: "not_found" });
+  });
+
+  it("store what the knowledge base did not cover, defaulting to an empty list", async () => {
+    const ticketId = await createTicket(new Ticket(db));
+    const draft = new Draft(db);
+
+    await draft.saveDraft("We will check.", ticketId, "job-1", ["shipping to Canada", "gift wrap"]);
+    await draft.saveDraft("All covered.", ticketId, "job-2");
+    await db.save("insert into drafts (ticket_id, draft, job_id) values ($1, 'raw insert', 'job-3')", [ticketId]);
+
+    const { rows } = await db.get(
+      "select job_id, missing_information from drafts where ticket_id = $1 order by job_id",
+      [ticketId],
+    );
+    assert.deepEqual(rows, [
+      { job_id: "job-1", missing_information: ["shipping to Canada", "gift wrap"] },
+      { job_id: "job-2", missing_information: [] },
+      { job_id: "job-3", missing_information: [] },
+    ]);
+  });
+
+  it("can be found by ticket and job, so a retry can skip regenerating", async () => {
+    const ticketId = await createTicket(new Ticket(db));
+    const draft = new Draft(db);
+    const saved = await draft.saveDraft("first", ticketId, "job-1");
+
+    assert.deepEqual(await draft.findDraftForJob(ticketId, "job-1"), {
+      result: "found",
+      data: saved.data,
+    });
+    assert.deepEqual(await draft.findDraftForJob(ticketId, "job-2"), { result: "not_found" });
   });
 });

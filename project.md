@@ -26,7 +26,7 @@ The repository already exists and contains the initial service structure.
 
 The Node.js API foundation has been coded, but it must be verified before it is marked complete.
 
-**As of 2026-10-23:** Steps 1–4 are complete. Step 5 (BullMQ queue processing) is next.
+**As of 2026-11-03:** Steps 1–7 are complete (Step 7 defers usage and latency recording to Step 12). Step 8 (Knowledge Base and RAG) is next.
 
 Do not assume a task is complete because files exist. Verify its implementation, run relevant tests, inspect errors, and provide evidence.
 
@@ -364,97 +364,235 @@ Do not move forward until the existing API foundation has been verified.
 
 ---
 
-## Step 5 — Implement BullMQ Queue Processing
+## Step 5 — Implement BullMQ Queue Processing ✅ COMPLETE (2026-10-27)
 
 **Goal:** Process customer support requests asynchronously.
 
 ### Tasks
 
-- [ ] Create the support email queue.
-- [ ] Implement job creation from the API.
-- [ ] Ensure queued jobs reference a persistent ticket ID.
-- [ ] Implement a separate Node.js worker process.
-- [ ] Configure worker concurrency.
-- [ ] Implement job completion and failure handling.
-- [ ] Configure bounded retries and exponential backoff.
-- [ ] Persist job-processing status in PostgreSQL.
-- [ ] Make processing idempotent.
-- [ ] Prevent duplicate drafts when a job is retried.
-- [ ] Handle jobs that permanently fail.
-- [ ] Test behaviour when Redis or downstream services become unavailable.
-- [ ] Document how to run the API and worker independently.
+- [x] Create the support email queue.
+- [x] Implement job creation from the API.
+- [x] Ensure queued jobs reference a persistent ticket ID.
+- [x] Implement a separate Node.js worker process.
+- [x] Configure worker concurrency.
+- [x] Implement job completion and failure handling.
+- [x] Configure bounded retries and exponential backoff.
+- [x] Persist job-processing status in PostgreSQL.
+- [x] Make processing idempotent.
+- [x] Prevent duplicate drafts when a job is retried.
+- [x] Handle jobs that permanently fail.
+- [x] Test behaviour when Redis or downstream services become unavailable.
+- [x] Document how to run the API and worker independently.
 
 ### Acceptance Criteria
 
-- [ ] The API can enqueue a valid ticket.
-- [ ] The API does not wait for the entire background workflow to finish.
-- [ ] The worker processes queued jobs independently.
-- [ ] Successful jobs reach a completed state.
-- [ ] Failed jobs follow the configured retry policy.
-- [ ] Repeated processing does not create duplicate tickets or drafts.
-- [ ] Job status and errors can be inspected.
-- [ ] Automated tests verify the queue lifecycle.
+- [x] The API can enqueue a valid ticket.
+- [x] The API does not wait for the entire background workflow to finish.
+- [x] The worker processes queued jobs independently.
+- [x] Successful jobs reach a completed state.
+- [x] Failed jobs follow the configured retry policy.
+- [x] Repeated processing does not create duplicate tickets or drafts.
+- [x] Job status and errors can be inspected.
+- [x] Automated tests verify the queue lifecycle.
+
+### Completion Evidence (2026-10-27)
+
+**Changes**
+
+- Queue: `src/queue.ts` creates the BullMQ queue on a Redis connection the caller owns. Default job options: 5 attempts, exponential backoff from 1s, completed jobs kept 1 hour (max 1000), failed jobs kept 7 days.
+- Enqueueing: new `SubmitTicket` use case (`src/submit-ticket-use-case.ts`). It saves the ticket, marks it `queued`, then adds `{ ticketId }` with `jobId = ticketId`, so a second add for the same ticket is ignored while its job exists. If the add fails, the ticket goes back to `received` with `details.reason = "enqueue_failed"` and the API returns 500. `Ticket.saveTicket` is persistence only again and returns `{ result: "created", data: { ticketId } }`.
+- Worker: `src/worker.ts` is its own entry point (`npm run worker`, `npm run worker:dev`). It checks Redis and Postgres on startup, reads `WORKER_CONCURRENCY` (validated), uses `maxRetriesPerRequest: null`, and on SIGTERM/SIGINT waits for jobs in progress, then closes Redis and the pool.
+- Job logic: `src/process-ticket.ts`.
+  - The processor branches on the ticket's current status: `draft_ready` returns; `queued` moves to `processing`; `processing` (an earlier attempt) carries on; `received`/`failed` fail without retrying.
+  - It then saves the draft with `job_id = job.id` and moves the ticket to `draft_ready`.
+  - Database errors and status conflicts are retried. Ticket not found, invalid id, a ticket deleted mid-job and unexpected states throw `UnrecoverableError`.
+  - The failure handler marks the ticket `failed` only after the last attempt or an unrecoverable error, storing `{ attempt, errorName, errorMessage }` in `ticket_events.details`. Earlier failed attempts are logged and leave the ticket `processing`.
+  - Draft generation is injectable; it returns placeholder text until Step 6.
+- Schema: migration `1793046280591_update-drafts-table` adds `drafts.job_id text not null` (existing rows backfilled with their `draft_id`), a unique index on `(ticket_id, job_id)`, and drops the now-redundant `idx_drafts`. `saveDraft` uses `on conflict (ticket_id, job_id) do nothing` and returns `duplicate`, which the worker treats as already done. A ticket can still have several drafts from different jobs.
+- Status rules: added `queued → received` (enqueue failed) and `received`/`queued → failed`.
+- API: the 201 includes `ticketId`. New dev-only `GET /get_ticket?ticketId=<uuid>` returns 200 / 400 / 404 / 500.
+- Config: env vars are read by the entry points, not when `config.ts` is imported, so unit tests run without a `.env`. `pg` moved to `dependencies`. `.env.example` has example values, including `BULLMQ_QUEUE_NAME` and `WORKER_CONCURRENCY`.
+- Docs: README section "Background processing (worker)" covers running the API and worker separately, what a job does, retries and failures, inspecting jobs and errors, outage behaviour and known limitations.
+
+**Checks executed**
+
+| Check | Result |
+| --- | --- |
+| `npm run typecheck` | Pass |
+| `npm test` | 89/89 pass |
+| `npm run test:integration` (real Postgres + Redis) | 26/26 pass; 3 runs in a row, about 6s each |
+| Migration on a fresh database and on one with existing drafts (2 drafts for the same ticket) | Applies; `job_id` backfilled and `not null`; unique index created |
+| API enqueues and returns before processing ends (`test/queue.test.ts`) | 201 with `ticketId`; job exists with `{ ticketId }`; ticket not yet `draft_ready` while the draft step is held back |
+| Successful job | BullMQ `completed`; ticket `draft_ready`; 1 draft with `job_id` = ticket id; events `received→queued→processing→draft_ready` |
+| Retry policy | Draft step fails twice: job `completed` with `attemptsMade = 3`, 1 draft, no `failed` event in between |
+| Permanent failure | Always fails: job `failed` after 3 of 3 attempts (test policy), `failedReason` set, ticket `failed` with `details` |
+| Unrecoverable | Missing ticket, or ticket in `received`: `failed` after 1 attempt; the `received` ticket is marked `failed` |
+| Duplicate drafts | Draft saved but `draft_ready` update fails once: completes on attempt 2 with 1 draft. Same job id run again, and a second job on a finished ticket: still 1 draft, no new events. Second add with the same job id: 1 job |
+| Redis unavailable | API with a queue on a dead port: 500 in about 3s; ticket back to `received` with `reason: enqueue_failed` |
+| Tests catch regressions (each change made and then reverted) | Treating `duplicate` as failure, not treating `UnrecoverableError` as final, dropping `on conflict`, and not reverting to `received` each failed at least one unit test and one integration test |
+| Live run: API and worker as separate processes | `POST` 201 in 31ms; `GET /get_ticket` showed `draft_ready`; 1 draft; both exited cleanly on SIGTERM |
+| Worker startup with Redis unreachable | `startup failed: redis unreachable { code: 'ECONNREFUSED' }`, exit 1 after 3s |
+| Worker with `WORKER_CONCURRENCY=abc` | `Error: WORKER_CONCURRENCY must be a positive integer` |
+
+**Limitations**
+
+- No sweep for stuck tickets: a ticket left `received` (enqueue failed, or `queued` could not be written) is not re-queued automatically.
+- If `queue.add` times out after Redis stored the job, the ticket is moved back to `received` and the job then fails as permanent.
+- If the worker dies between the last failed attempt and writing `failed`, the ticket stays `processing`.
+- A retry calls the draft step again even when the job already saved its draft. Check for an existing draft first before Step 7 makes each call paid. **Resolved in Step 7** (`findDraftForJob`).
+- Postgres going down mid-job and Redis restarting while running were not tested directly; retries are covered with injected failures.
+- `GET /get_ticket` and `POST /get_tickets` are dev-only: no auth, and they expose customer content.
+- Still no HTTP readiness endpoint (deferred from Step 3); `/health` does not report Redis or Postgres.
+- Integration tests are not yet run in CI.
 
 ---
 
-## Step 6 — Build the Python AI Service
+## Step 6 — Build the Python AI Service ✅ COMPLETE (2026-10-28)
 
 **Goal:** Allow Node.js workers to request AI processing from a separate Python service.
 
 ### Tasks
 
-- [ ] Configure the Python virtual environment and dependencies.
-- [ ] Create the FastAPI application.
-- [ ] Implement a health endpoint.
-- [ ] Define Pydantic request and response schemas.
-- [ ] Implement the initial email-processing endpoint.
-- [ ] Start with a deterministic mock response before introducing the LLM.
-- [ ] Implement a Node.js HTTP client for the Python service.
-- [ ] Add request timeouts.
-- [ ] Validate HTTP status codes and response payloads.
-- [ ] Handle connection failures and malformed responses.
-- [ ] Configure the Python service URL through environment variables.
-- [ ] Add integration tests for Node.js-to-Python communication.
+- [x] Configure the Python virtual environment and dependencies.
+- [x] Create the FastAPI application.
+- [x] Implement a health endpoint.
+- [x] Define Pydantic request and response schemas.
+- [x] Implement the initial email-processing endpoint.
+- [x] Start with a deterministic mock response before introducing the LLM.
+- [x] Implement a Node.js HTTP client for the Python service.
+- [x] Add request timeouts.
+- [x] Validate HTTP status codes and response payloads.
+- [x] Handle connection failures and malformed responses.
+- [x] Configure the Python service URL through environment variables.
+- [x] Add integration tests for Node.js-to-Python communication.
 
 ### Acceptance Criteria
 
-- [ ] The Python service starts successfully.
-- [ ] Health checks work.
-- [ ] Node.js can call the Python service.
-- [ ] Request and response schemas are validated.
-- [ ] Connection failures are handled predictably.
-- [ ] The worker can receive and process a mock AI result.
-- [ ] The two services can be started and tested independently.
+- [x] The Python service starts successfully.
+- [x] Health checks work.
+- [x] Node.js can call the Python service.
+- [x] Request and response schemas are validated.
+- [x] Connection failures are handled predictably.
+- [x] The worker can receive and process a mock AI result.
+- [x] The two services can be started and tested independently.
+
+### Completion Evidence (2026-10-28)
+
+**Changes**
+
+- Python service: `apps/ai-service`, managed with `uv` (Python ≥ 3.14, `fastapi[standard]`, `pytest` as a dev dependency). Start with `uv run fastapi run` (port 8000; entrypoint set in `[tool.fastapi]`).
+- Endpoints in `src/ai_service/main.py`:
+  - `GET /health` returns `{"status":"success"}`.
+  - `POST /ai-service` accepts `TicketRecord { ticketId: UUID, subject, message }`. Subject and message are stripped and must not be blank. It returns `DraftResponse { result, data }` with the fixed mock draft `"this is a test"` and `result: "success"`. Invalid bodies get a 422 from Pydantic.
+- Node client: `GenerateDraft(ticket, aiServicePath)` in `apps/api/src/process-ticket.ts` uses axios with a 5s timeout.
+  - Returns `data` only when `result === "success"` and `data` is a non-empty string; any other 200 body (including non-JSON) throws `UnrecoverableError`.
+  - No response (refused, timeout) → plain `Error`, so BullMQ retries. 429 / 5xx → retried. 400 / 422 / other statuses → `UnrecoverableError`.
+- Config: `AI_SERVICE` (base URL) is read in `worker.ts` and passed to `createTicketProcessor` as `aiServicePath`, so importing `process-ticket.ts` does not need it. Added to `.env.example`.
+- Tests:
+  - `apps/ai-service/tests/test_main.py`: health, the mock draft, the same output for every ticket, and 422 for a bad UUID, blank/null/non-string fields, missing fields and a non-JSON body.
+  - `apps/api/src/process-ticket.test.ts`: `GenerateDraft` against a local stub server (request shape, unexpected bodies, status mapping, connection refused). The processor tests now check that the configured URL is passed through.
+  - `apps/api/test/ai-service.test.ts` (integration): starts the real FastAPI service with `uv` on a free port, calls it from Node (valid ticket, 422s, 404, service down, a hanging service hitting the timeout), then runs one job through BullMQ and the worker against it.
+
+**Checks executed**
+
+| Check | Result |
+| --- | --- |
+| `npm run typecheck` | Pass |
+| `npm test` | 104/104 pass |
+| `npm run test:integration` (real Postgres, Redis and Python) | 33/33 pass; 3 runs in a row, about 6–7s each |
+| `uv run pytest` | 13/13 pass |
+| Node → Python, valid ticket | Returns `"this is a test"` |
+| Node → Python, bad UUID or blank subject | Python 422 → `UnrecoverableError` |
+| Python not running | `AI service unreachable: ECONNREFUSED`, retryable |
+| Service accepts the connection but never answers | `ECONNABORTED` after about 5s, retryable |
+| Worker with the real Python service (`test/ai-service.test.ts`) | Ticket `draft_ready`; 1 draft `"this is a test"` with `job_id` = ticket id |
+| Tests catch regressions (each change made and then reverted) | Python returning `result: "result"` again failed 1 pytest and 2 integration tests. Node no longer checking `result` failed 1 unit test |
+| Live run: Python, API and worker as separate processes | Both `/health` OK; `POST /tickets` 201 in 28ms; ticket `draft_ready`; draft `"this is a test"`; events `received→queued→processing→draft_ready`; Python logged `POST /ai-service 200`; worker exited cleanly on SIGTERM |
+
+**Limitations**
+
+- `[project.scripts] ai-service` still points at `main()`, which only prints a greeting, and `apps/ai-service/README.md` is empty. Use `uv run fastapi run`.
+- The timeout (5s) is hard-coded; Step 7 will need a longer, configurable one for real LLM calls. **Resolved in Step 7** (`AI_SERVICE_TIMEOUT_MS`).
+- The Node side checks the response by hand; there is no shared schema between Python and Node, so a field rename on one side is only caught by tests.
+- `DraftResponse.result` still allows `"result"` and `"error"`, which the service never returns. `HTTPException` is imported but unused.
+- Python has no auth; anything that can reach port 8000 can call it.
+- Integration tests need `uv` installed and are not yet run in CI.
 
 ---
 
-## Step 7 — Integrate Gemini
+## Step 7 — Integrate Gemini ✅ COMPLETE (2026-11-03)
 
 **Goal:** Replace the mock response with a real LLM-generated draft.
 
 ### Tasks
 
-- [ ] Select and configure a supported Gemini model.
-- [ ] Store the API key securely in environment variables.
-- [ ] Implement a dedicated Gemini client or provider adapter.
-- [ ] Define a strict structured output schema for draft generation.
-- [ ] Include the original customer message and relevant context in the request.
-- [ ] Require the model to distinguish supported facts from missing information.
-- [ ] Handle API timeouts, rate limits, and provider errors.
-- [ ] Implement bounded retries for transient failures.
-- [ ] Record model usage and processing latency where available.
-- [ ] Avoid logging API keys or unnecessary customer data.
-- [ ] Create tests for valid output, malformed output, and provider failures.
+- [x] Select and configure a supported Gemini model.
+- [x] Store the API key securely in environment variables.
+- [x] Implement a dedicated Gemini client or provider adapter.
+- [x] Define a strict structured output schema for draft generation.
+- [x] Include the original customer message and relevant context in the request.
+- [x] Require the model to distinguish supported facts from missing information.
+- [x] Handle API timeouts, rate limits, and provider errors.
+- [x] Implement bounded retries for transient failures.
+- [ ] Record model usage and processing latency where available. **Deferred to Step 12 (observability)** by decision on 2026-11-03. Not required by the acceptance criteria.
+- [x] Avoid logging API keys or unnecessary customer data.
+- [x] Create tests for valid output, malformed output, and provider failures.
 
 ### Acceptance Criteria
 
-- [ ] The service can call Gemini successfully.
-- [ ] A support email produces a structured draft response.
-- [ ] The output conforms to the application's schema.
-- [ ] Provider failures do not crash the entire worker process.
-- [ ] Retries are bounded.
-- [ ] Model credentials are not committed to source control.
-- [ ] Generated drafts are persisted and remain unsent.
+- [x] The service can call Gemini successfully.
+- [x] A support email produces a structured draft response.
+- [x] The output conforms to the application's schema.
+- [x] Provider failures do not crash the entire worker process.
+- [x] Retries are bounded.
+- [x] Model credentials are not committed to source control.
+- [x] Generated drafts are persisted and remain unsent.
+
+### Completion Evidence (2026-11-03)
+
+**Changes**
+
+- Python (`apps/ai-service`):
+  - `generate_draft_use_case.py`: `GenerateDraftUseCase(client, model)` wraps `client.interactions.create`. The client is passed in, so tests use a fake. `create_gemini_client` sets the per-attempt timeout and limits SDK retries to 408 (see Limitations).
+  - Prompt: rules plus the knowledge base go in `system_instruction`. Subject and message go in `input` inside `<customer_email>` tags, with any such tags in the customer text stripped. The model is told to treat the email as data, never instructions, and not to guess beyond the knowledge base.
+  - Schema `ModelDraft { draft: non-empty str, missing_information: list[non-empty str] }`, sent to Gemini as JSON Schema and validated with Pydantic. `DraftResponse` now carries `missing_information`; the unused `result` value was removed.
+  - Errors → `result`: 429, 5xx, 408, connection/timeout, empty output, schema mismatch, unexpected exception → `retry`; other 4xx, a stream instead of an interaction → `error`. Messages never contain the customer email or model output (`ValidationError` reports only the error count). Unexpected errors are logged with a traceback.
+  - `main.py`: the use case is a FastAPI dependency, built at startup. Missing or blank `GEMINI_API_KEY` / `GEMINI_MODEL`, or an invalid `GEMINI_TIMEOUT_MS`, stops startup with a clear `RuntimeError`.
+  - `python-dotenv` declared as a dependency; `.env.example` lists the variables.
+- Node (`apps/api`):
+  - `GenerateDraft` returns `{ draft, missingInformation }`. It accepts only `result: "success"` with a non-blank string draft and a string array; any other shape, unknown result or `null` body is `UnrecoverableError`; `retry` is a plain `Error`. The timeout is a parameter; the worker reads `AI_SERVICE_TIMEOUT_MS`.
+  - Migration `1793759360307_add-missing-information-to-drafts`: `missing_information text[] not null default '{}'`. `saveDraft` stores it.
+  - Step 5 follow-up: a retried job whose ticket is `processing` calls `findDraftForJob(ticketId, jobId)` first and skips the paid AI call when its draft is already saved.
+- Tests:
+  - `tests/test_generate_draft_use_case.py`: valid output, empty `missing_information`, request contents (model, schema, rules, tagged email), tag stripping, 7 malformed outputs, no customer data in messages, empty text, stream, 9 provider failures, unexpected error logged.
+  - `tests/test_main.py`: endpoint with a fake Gemini, retry passed through as 200, 422s never reach Gemini, startup fails for missing/blank config and invalid timeout.
+  - `tests/test_live_gemini.py`: real Gemini, opt-in with `RUN_LIVE_GEMINI=1`.
+  - `tests/fake_app.py`: the real app with Gemini faked, used by the Node integration test.
+  - Node: `GenerateDraft` shape and timeout tests, processor skip/no-skip tests, `findDraftForJob`, `missing_information` persisted (unit and integration), retry after a saved draft calls the AI once.
+
+**Checks executed**
+
+| Check | Result |
+| --- | --- |
+| `uv run pytest` | 49 pass, 2 skipped (live) |
+| `RUN_LIVE_GEMINI=1 uv run pytest tests/test_live_gemini.py` | 2/2 pass in 13s against `gemini-3.7-flash`: covered question mentions the $12 fee; Canada shipping listed in `missing_information` |
+| `npm run typecheck` | Pass |
+| `npm test` | 121/121 pass |
+| `npm run test:integration` (real Postgres, Redis, Python with Gemini faked) | 35/35 pass, 3 runs in a row, about 6.5s each |
+| Live run: Python, API and worker as separate processes, real Gemini | `POST /tickets` 201; ticket `received→queued→processing→draft_ready`; draft answers the return question from policy and says the team will follow up on Canada; `missing_information = {"Whether shipping to Canada is supported"}`; `review_status = pending`; Python logged one `POST /ai-service 200` |
+| Tests catch regressions (each change made and then reverted) | No tag stripping: 1 pytest fails. All 4xx retried: 3 fail. `str(e)` in the schema error: 1 fails. Node without the `missing_information` check: 3 fail. Node always calling the AI: 1 fails |
+| Credentials | `.env` files gitignored (`git check-ignore`), none tracked, no key in tracked files |
+
+**Limitations**
+
+- Usage (tokens) and latency are not recorded; deferred to Step 12.
+- `client.interactions` errors are imported from a private SDK path (`google.genai._interactions.core.error`); re-check after SDK upgrades.
+- The SDK can't fully disable its own retries: `attempts=0` becomes 1, and it obeys `Retry-After` without a limit. Only 408 is retried by status, which avoids sleeping through a 429's `Retry-After` (seen at 16+ hours on the free tier). Timeouts and connection errors still get one SDK retry, so one attempt can take up to about 2 × `GEMINI_TIMEOUT_MS`; `AI_SERVICE_TIMEOUT_MS` (60s) is set above that.
+- Retries are bounded by BullMQ (5 attempts). A daily-quota 429 is retried 5 times over about 15s and then fails the ticket.
+- The knowledge base is hard-coded in the prompt; Step 8 replaces it with retrieval.
+- Prompt-injection defences reduce the risk but don't remove it; human review before sending is the real safeguard.
+- `missing_information` is the model's own report, and the model can still miss a gap. Step 8's retrieval and sources make this checkable.
+- Free-tier quota is 20 requests per day, so the live test and live runs are manual.
 
 ---
 

@@ -14,26 +14,57 @@ export class Draft {
     this.db = db;
   }
 
-  async saveDraft(draft: string, ticketId: string): Promise<Result<string>> {
+  async saveDraft(
+    draft: string,
+    ticketId: string,
+    job_id: string,
+    missingInformation: string[] = [],
+  ): Promise<Result<string>> {
     if (!validate(ticketId) || !ticketId) {
       return {
         result: "invalid_ticket_id",
       };
     }
     const query =
-      "insert into drafts (ticket_id, draft) values ($1, $2) returning draft_id";
-    const values = [ticketId, draft];
+      "insert into drafts (ticket_id, draft, job_id, missing_information) values ($1, $2, $3, $4) on conflict (ticket_id, job_id) do nothing returning draft_id";
+    const values = [ticketId, draft, job_id, missingInformation];
 
     try {
       const { rows } = await this.db.save(query, values);
-      const draft = rows[0];
-      return { result: "created", data: draft.draft_id };
+      if (rows.length >= 1) {
+        const draft = rows[0];
+        return { result: "created", data: draft.draft_id };
+      }
+      return { result: "duplicate" };
     } catch (error) {
       const code = errorCode(error);
       if (code === PgError.FOREIGN_KEY_VIOLATION) {
         return { result: "foreign_key_violation" };
       }
       console.error("error adding draft to db", { code });
+      return { result: "failed" };
+    }
+  }
+
+  async findDraftForJob(
+    ticketId: string,
+    jobId: string,
+  ): Promise<Result<string>> {
+    if (!validate(ticketId) || !ticketId) {
+      return { result: "invalid_ticket_id" };
+    }
+    const query =
+      "select draft_id from drafts where ticket_id = $1 and job_id = $2";
+
+    try {
+      const { rows } = await this.db.get(query, [ticketId, jobId]);
+      const draft = rows[0];
+      if (!draft) {
+        return { result: "not_found" };
+      }
+      return { result: "found", data: draft.draft_id };
+    } catch (error) {
+      console.error("error finding draft for job", { code: errorCode(error) });
       return { result: "failed" };
     }
   }

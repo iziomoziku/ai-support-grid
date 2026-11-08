@@ -11,11 +11,14 @@ export const redisRetryDelay = (attempt: number, hasConnected: boolean) => {
   return Math.min(attempt * 200, MAX_RETRY_DELAY_MS);
 };
 
-export const createRedisClient = (url: string) => {
+export const createRedisClient = (
+  url: string,
+  maxRetriesPerRequest: number | null,
+) => {
   let hasConnected = false;
 
   const client = new Redis(url, {
-    maxRetriesPerRequest: 0,
+    maxRetriesPerRequest,
     retryStrategy: (attempt) => redisRetryDelay(attempt, hasConnected),
   });
 

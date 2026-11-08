@@ -11,3 +11,7 @@
 - Short fragments are fine. Drop articles and pleasantries.
 - Keep code, commands, paths, and error messages exact.
 - Only explain when asked.
+
+# Project Detail
+
+the details on the project are in project.md

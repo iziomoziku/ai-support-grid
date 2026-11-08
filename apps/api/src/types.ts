@@ -1,5 +1,6 @@
 import type { Draft } from "./draft-use-case.ts";
-import type { Ticket } from "./ticket-use-case.ts";
+import type { SubmitTicket } from "./submit-ticket-use-case.ts";
+import type { Ticket as TicketUseCase } from "./ticket-use-case.ts";
 
 export interface CustomerRequest {
   email: string;
@@ -10,9 +11,9 @@ export interface CustomerRequest {
 
 export const TICKET_STATUSES_VALUES = {
   received: "received",
+  queued: "queued",
   processing: "processing",
   draft_ready: "draft_ready",
-  queued: "queued",
   failed: "failed",
 } as const;
 
@@ -22,8 +23,15 @@ export type TicketStatus =
   (typeof TICKET_STATUSES_VALUES)[keyof typeof TICKET_STATUSES_VALUES];
 
 export const Allowed_Transitions = {
-  received: [TICKET_STATUSES_VALUES.queued] as TicketStatus[],
-  queued: [TICKET_STATUSES_VALUES.processing] as TicketStatus[],
+  received: [
+    TICKET_STATUSES_VALUES.queued,
+    TICKET_STATUSES_VALUES.failed,
+  ] as TicketStatus[],
+  queued: [
+    TICKET_STATUSES_VALUES.processing,
+    TICKET_STATUSES_VALUES.received,
+    TICKET_STATUSES_VALUES.failed,
+  ] as TicketStatus[],
   processing: [
     TICKET_STATUSES_VALUES.draft_ready,
     TICKET_STATUSES_VALUES.failed,
@@ -43,25 +51,6 @@ export interface TicketRecord {
   updated_at: Date;
 }
 
-export type SaveTicketResult =
-  | { outcome: "created"; ticketId: string }
-  | { outcome: "duplicate" }
-  | { outcome: "failed" };
-
-export type GetTicketResult =
-  | { outcome: "found"; ticket: TicketRecord }
-  | { outcome: "not_found" }
-  | { outcome: "failed" };
-
-export type UpdateTicketResult =
-  | "updated"
-  | "not_found"
-  | "invalid_status"
-  | "failed"
-  | "conflict"
-  | "found"
-  | "invalid_ticket_id";
-
 export type ResultType =
   | "updated"
   | "not_found"
@@ -72,6 +61,9 @@ export type ResultType =
   | "created"
   | "foreign_key_violation"
   | "invalid_draft_id"
+  | "duplicate"
+  | "success"
+  | "queue_error"
   | "invalid_ticket_id";
 
 export interface Result<T> {
@@ -81,11 +73,16 @@ export interface Result<T> {
 }
 
 export type TicketService = Pick<
-  Ticket,
+  TicketUseCase,
   "saveTicket" | "getTicket" | "updateTicket"
 >;
 
-export type DraftService = Pick<Draft, "saveDraft" | "getDraft">;
+export type DraftService = Pick<
+  Draft,
+  "saveDraft" | "getDraft" | "findDraftForJob"
+>;
+
+export type SubmitTicketService = Pick<SubmitTicket, "execute">;
 
 export type EventType =
   | "status_changed"

@@ -19,6 +19,7 @@ export class Database {
 
   async ping() {
     await this.pool.query("select 1");
+    console.log("database up");
   }
 
   async save(query: string, values: any[]) {

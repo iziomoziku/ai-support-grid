@@ -7,8 +7,9 @@ import { createApp } from "./app.ts";
 import type {
   CustomerRequest,
   DraftService,
-  GetTicketResult,
-  SaveTicketResult,
+  Result,
+  SubmitTicketService,
+  TicketRecord,
   TicketService,
 } from "./types.ts";
 
@@ -25,11 +26,27 @@ const unused = async (): Promise<never> => {
   throw new Error("not expected in this test");
 };
 
-const unusedDrafts: DraftService = { saveDraft: unused, getDraft: unused };
+const unusedDrafts: DraftService = {
+  saveDraft: unused,
+  getDraft: unused,
+  findDraftForJob: unused,
+};
+
+const ticketsReturning = (
+  get: Result<TicketRecord> = { result: "not_found" },
+): TicketService => ({
+  saveTicket: unused,
+  getTicket: async () => get,
+  updateTicket: unused,
+});
 
 // Starts the real app on a random free port with the given service fakes
-const start = async (ticket: TicketService, draft = unusedDrafts) => {
-  server = createApp({ ticket, draft }).listen(0);
+const start = async (
+  submit: SubmitTicketService,
+  ticket = ticketsReturning(),
+  draft = unusedDrafts,
+) => {
+  server = createApp({ ticket, draft, submit }).listen(0);
   await once(server, "listening");
   const { port } = server.address() as AddressInfo;
   return `http://127.0.0.1:${port}`;
@@ -50,26 +67,23 @@ const postTicket = (baseUrl: string, body: string) =>
     body,
   });
 
-// Records every save so tests can check whether the database layer was reached
-const recordingTickets = ({
-  save = { outcome: "created", ticketId: "ticket-123" },
-  get = { outcome: "not_found" },
-}: { save?: SaveTicketResult; get?: GetTicketResult } = {}) => {
+// Records every submit so tests can check whether the use case was reached
+const recordingSubmit = ({
+  result = { result: "created", data: { ticketId: "ticket-123" } },
+}: { result?: Result<{ ticketId: string }> } = {}) => {
   const calls: CustomerRequest[] = [];
-  const ticket: TicketService = {
-    saveTicket: async (request) => {
+  const submit: SubmitTicketService = {
+    submit: async (request) => {
       calls.push(request);
-      return save;
+      return result;
     },
-    getTicket: async () => get,
-    updateTicket: unused,
   };
-  return { calls, ticket };
+  return { calls, submit };
 };
 
 describe("GET /health", () => {
   it("returns 200 with status ok", async () => {
-    const baseUrl = await start(recordingTickets().ticket);
+    const baseUrl = await start(recordingSubmit().submit);
 
     const res = await fetch(`${baseUrl}/health`);
 
@@ -80,7 +94,7 @@ describe("GET /health", () => {
 
 describe("unknown routes", () => {
   it("return a JSON 404", async () => {
-    const baseUrl = await start(recordingTickets().ticket);
+    const baseUrl = await start(recordingSubmit().submit);
 
     const res = await fetch(`${baseUrl}/does-not-exist`);
 
@@ -94,8 +108,8 @@ describe("unknown routes", () => {
 
 describe("POST /tickets", () => {
   it("saves a valid request and returns 201 with the ticket id", async () => {
-    const { calls, ticket } = recordingTickets();
-    const baseUrl = await start(ticket);
+    const { calls, submit } = recordingSubmit();
+    const baseUrl = await start(submit);
 
     const res = await postTicket(baseUrl, JSON.stringify(validRequest));
 
@@ -172,8 +186,8 @@ describe("POST /tickets", () => {
 
   for (const { name, body, message } of invalidBodies) {
     it(`rejects ${name} with 400`, async () => {
-      const { calls, ticket } = recordingTickets();
-      const baseUrl = await start(ticket);
+      const { calls, submit } = recordingSubmit();
+      const baseUrl = await start(submit);
 
       const res = await postTicket(baseUrl, JSON.stringify(body));
 
@@ -184,8 +198,8 @@ describe("POST /tickets", () => {
   }
 
   it("accepts a long message within the limit", async () => {
-    const { ticket } = recordingTickets();
-    const baseUrl = await start(ticket);
+    const { submit } = recordingSubmit();
+    const baseUrl = await start(submit);
 
     const res = await postTicket(
       baseUrl,
@@ -196,8 +210,8 @@ describe("POST /tickets", () => {
   });
 
   it("rejects malformed JSON with 400", async () => {
-    const { calls, ticket } = recordingTickets();
-    const baseUrl = await start(ticket);
+    const { calls, submit } = recordingSubmit();
+    const baseUrl = await start(submit);
 
     const res = await postTicket(baseUrl, "{bad json");
 
@@ -210,8 +224,8 @@ describe("POST /tickets", () => {
   });
 
   it("rejects a request with no JSON body with 400", async () => {
-    const { calls, ticket } = recordingTickets();
-    const baseUrl = await start(ticket);
+    const { calls, submit } = recordingSubmit();
+    const baseUrl = await start(submit);
 
     const res = await fetch(`${baseUrl}/tickets`, { method: "POST" });
 
@@ -225,7 +239,7 @@ describe("POST /tickets", () => {
 
   it("returns 409 when the provider_message_id already exists", async () => {
     const baseUrl = await start(
-      recordingTickets({ save: { outcome: "duplicate" } }).ticket,
+      recordingSubmit({ result: { result: "duplicate" } }).submit,
     );
 
     const res = await postTicket(baseUrl, JSON.stringify(validRequest));
@@ -239,7 +253,7 @@ describe("POST /tickets", () => {
 
   it("returns 500 when the ticket cannot be saved", async () => {
     const baseUrl = await start(
-      recordingTickets({ save: { outcome: "failed" } }).ticket,
+      recordingSubmit({ result: { result: "failed" } }).submit,
     );
 
     const res = await postTicket(baseUrl, JSON.stringify(validRequest));
@@ -250,11 +264,25 @@ describe("POST /tickets", () => {
     });
   });
 
+  it("returns 500 when the ticket cannot be queued", async () => {
+    const baseUrl = await start(
+      recordingSubmit({
+        result: { result: "queue_error", data: { ticketId: "ticket-123" } },
+      }).submit,
+    );
+
+    const res = await postTicket(baseUrl, JSON.stringify(validRequest));
+
+    assert.equal(res.status, 500);
+    assert.deepEqual(await res.json(), {
+      message: "could not process ticket, please try again",
+    });
+  });
+
   it("returns a generic 500 without internal details when saving throws", async (t) => {
     t.mock.method(console, "error", () => {});
     const baseUrl = await start({
-      ...recordingTickets().ticket,
-      saveTicket: async () => {
+      submit: async () => {
         throw new Error("connect ECONNREFUSED 10.0.0.5:5432");
       },
     });
@@ -268,5 +296,56 @@ describe("POST /tickets", () => {
       message: "something went wrong",
     });
     assert.doesNotMatch(text, /ECONNREFUSED|10\.0\.0\.5|at /);
+  });
+});
+
+describe("GET /get_ticket", () => {
+  const TICKET_ID = "3f1c2a4e-8b7d-4c6e-9a1b-2d3e4f5a6b7c";
+
+  it("returns 200 with the ticket", async () => {
+    const row = { ticket_id: TICKET_ID, status: "draft_ready" } as TicketRecord;
+    const baseUrl = await start(
+      recordingSubmit().submit,
+      ticketsReturning({ result: "found", data: row }),
+    );
+
+    const res = await fetch(`${baseUrl}/get_ticket?ticketId=${TICKET_ID}`);
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), row);
+  });
+
+  it("returns 404 for a ticket that does not exist", async () => {
+    const baseUrl = await start(recordingSubmit().submit);
+
+    const res = await fetch(`${baseUrl}/get_ticket?ticketId=${TICKET_ID}`);
+
+    assert.equal(res.status, 404);
+  });
+
+  it("rejects a ticket id that is not a uuid with 400", async () => {
+    const baseUrl = await start(recordingSubmit().submit);
+
+    const res = await fetch(`${baseUrl}/get_ticket?ticketId=not-a-uuid`);
+
+    assert.equal(res.status, 400);
+    assert.deepEqual(await res.json(), {
+      error: "Bad Request",
+      message: "ticketId must be a uuid",
+    });
+  });
+
+  it("returns 500 when the ticket cannot be read", async () => {
+    const baseUrl = await start(
+      recordingSubmit().submit,
+      ticketsReturning({ result: "failed" }),
+    );
+
+    const res = await fetch(`${baseUrl}/get_ticket?ticketId=${TICKET_ID}`);
+
+    assert.equal(res.status, 500);
+    assert.deepEqual(await res.json(), {
+      message: "could not get ticket, please try again",
+    });
   });
 });

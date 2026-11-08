@@ -40,8 +40,8 @@ describe("Ticket.saveTicket", () => {
 
     const result = await ticket.saveTicket(request);
 
-    assert.equal(result.outcome, "created");
-    const ticketId = result.outcome === "created" ? result.ticketId : "";
+    assert.equal(result.result, "created");
+    const ticketId = result.data?.ticketId ?? "";
     assert.match(ticketId, /^[0-9a-f-]{36}$/);
     assert.equal(saved.length, 1);
     assert.deepEqual(saved[0]?.[1], [
@@ -65,7 +65,7 @@ describe("Ticket.saveTicket", () => {
 
     const result = await ticket.saveTicket(request);
 
-    assert.deepEqual(result, { outcome: "duplicate" });
+    assert.deepEqual(result, { result: "duplicate" });
     assert.equal(logError.mock.callCount(), 0);
   });
 
@@ -81,7 +81,7 @@ describe("Ticket.saveTicket", () => {
 
     const result = await ticket.saveTicket(request);
 
-    assert.deepEqual(result, { outcome: "failed" });
+    assert.deepEqual(result, { result: "failed" });
     assert.equal(logError.mock.callCount(), 1);
     const logged = JSON.stringify(logError.mock.calls[0]?.arguments);
     assert.match(logged, /57P01/);
@@ -104,7 +104,7 @@ describe("Ticket.getTicket", () => {
 
     const result = await ticket.getTicket(TICKET_ID);
 
-    assert.deepEqual(result, { outcome: "found", ticket: row });
+    assert.deepEqual(result, { result: "found", data: row });
     assert.doesNotMatch(String(queries[0]?.[0]), new RegExp(TICKET_ID));
     assert.deepEqual(queries[0]?.[1], [TICKET_ID]);
   });
@@ -118,7 +118,7 @@ describe("Ticket.getTicket", () => {
 
     const result = await ticket.getTicket(TICKET_ID);
 
-    assert.deepEqual(result, { outcome: "not_found" });
+    assert.deepEqual(result, { result: "not_found" });
   });
 
   it("reports failure and logs only the error code when the query fails", async (t) => {
@@ -133,7 +133,7 @@ describe("Ticket.getTicket", () => {
 
     const result = await ticket.getTicket(TICKET_ID);
 
-    assert.deepEqual(result, { outcome: "failed" });
+    assert.deepEqual(result, { result: "failed" });
     const logged = JSON.stringify(logError.mock.calls[0]?.arguments);
     assert.match(logged, /57P01/);
     assert.doesNotMatch(logged, /customer@example\.com/);
@@ -163,7 +163,16 @@ describe("Ticket.updateTicket", () => {
     assert.deepEqual(result, { result: "updated" });
     assert.equal(updates.length, 1);
     assert.match(String(updates[0]?.[0]), /where ticket_id = \$2 and status = \$3/);
-    assert.deepEqual(updates[0]?.[1], ["processing", TICKET_ID, "queued"]);
+    assert.deepEqual(updates[0]?.[1], ["processing", TICKET_ID, "queued", null]);
+  });
+
+  it("records details with the status change", async () => {
+    const { ticket, updates } = ticketIn("processing");
+
+    await ticket.updateTicket("failed", TICKET_ID, { attempt: 5 });
+
+    assert.match(String(updates[0]?.[0]), /details/);
+    assert.deepEqual(updates[0]?.[1], ["failed", TICKET_ID, "processing", { attempt: 5 }]);
   });
 
   it("reports a conflict when the status changed before the update", async () => {

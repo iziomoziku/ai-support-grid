@@ -6,9 +6,8 @@ Automated customer-support orchestration: inbound emails become tickets, are pro
 
 | Path              | Status                                                           |
 | ----------------- | ---------------------------------------------------------------- |
-| `apps/api`        | Node.js + TypeScript (Express) API that accepts support requests |
-| `apps/worker`     | Not started (BullMQ worker, Step 5)                              |
-| `apps/ai-service` | Not started (Python FastAPI service, Step 6)                     |
+| `apps/api`        | Node.js + TypeScript (Express) API that accepts support requests, plus the BullMQ worker (`src/worker.ts`) that processes them |
+| `apps/ai-service` | Python FastAPI service the worker calls to write each draft with Gemini (see [AI service](#ai-service-appsai-service)) |
 
 ## Local infrastructure
 
@@ -76,8 +75,12 @@ Environment variables (see `apps/api/.env.example`):
 | `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_NAME`, `DB_PORT` | yes      | PostgreSQL connection. The API refuses to start if any are missing.                                 |
 | `DATABASE_URL`                                            | yes      | The same database as one URL, used only by the migration commands: `postgres://<user>:<password>@localhost:5432/<db>` |
 | `REDIS_URL`                                               | yes      | Redis connection, e.g. `redis://localhost:6379`                                                     |
+| `BULLMQ_QUEUE_NAME`                                       | yes      | Queue the API adds jobs to and the worker reads from, e.g. `support-email`. Must match in both.     |
+| `WORKER_CONCURRENCY`                                      | worker   | How many jobs one worker process runs at the same time, e.g. `5`. Positive integer.                 |
+| `AI_SERVICE`                                              | worker   | Base URL of the AI service, e.g. `http://localhost:8000`                                            |
+| `AI_SERVICE_TIMEOUT_MS`                                   | worker   | How long the worker waits for the AI service, e.g. `60000`. Keep it above 2 × `GEMINI_TIMEOUT_MS`.  |
 | `PORT`                                                    | no       | HTTP port, default `3000`                                                                           |
-| `TEST_DB_NAME`                                            | no       | Database used by `npm run test:integration`, default `<DB_NAME>_test`. Must end in `_test`.        |
+| `TEST_DB_NAME`                                            | no       | Database used by the persistence integration tests, default `<DB_NAME>_test`. Must end in `_test`. The queue tests always use `<DB_NAME>_queue_test`. |
 
 ### Database migrations
 
@@ -97,10 +100,10 @@ Tables:
 | --------------- | --------------------------------------------------------------------------------------------------------- |
 | `tickets`       | One row per inbound email: sender, subject, body, unique `provider_message_id`, current `status`, timestamps |
 | `ticket_events` | Append-only history: one row per status change (`from_status` → `to_status`), written atomically with it  |
-| `drafts`        | Generated replies for a ticket, plus review fields (`review_status`, `reviewed_by`, `reviewed_at`, `review_notes`) |
+| `drafts`        | Generated replies for a ticket, plus review fields (`review_status`, `reviewed_by`, `reviewed_at`, `review_notes`). `job_id` records which job wrote the draft; `(ticket_id, job_id)` is unique, so a ticket can have several drafts but one job can only write one |
 | `users`         | Support agents, referenced by `drafts.reviewed_by`                                                        |
 
-Ticket statuses (enforced by a `CHECK` constraint): `received → queued → processing → draft_ready`, or `processing → failed → queued` to retry. Any other transition is rejected, and an update that loses a race with another writer returns `conflict` instead of overwriting it.
+Ticket statuses (enforced by a `CHECK` constraint): `received → queued → processing → draft_ready`. Other allowed transitions: `queued → received` (the job could not be added to Redis), `received`/`queued`/`processing → failed` (the job failed permanently) and `failed → queued` (manual retry). Any other transition is rejected, and an update that loses a race with another writer returns `conflict` instead of overwriting it. Each change is recorded in `ticket_events`; failures store the reason in its `details` column.
 
 ### Startup and connection failures
 
@@ -117,18 +120,21 @@ Run these from `apps/api`:
 | ------------------- | ------------------------------------------------------------------------- |
 | `npm run dev`       | Start the API and restart on file changes (nodemon)                       |
 | `npm start`         | Start the API                                                             |
+| `npm run worker`    | Start the worker                                                          |
+| `npm run worker:dev` | Start the worker and restart on file changes (nodemon)                   |
 | `npm test`          | Run the unit tests (Node's built-in test runner; no database needed)      |
-| `npm run test:integration` | Run the persistence tests against real Postgres (see below)        |
+| `npm run test:integration` | Run the persistence and queue tests against real Postgres and Redis (see below) |
 | `npm run typecheck` | Type-check with `tsc`                                                     |
 
-`npm run test:integration` needs Postgres running. Each run drops and recreates the test database (`<DB_NAME>_test` by default), applies every migration to it, and checks tickets, duplicates, status changes, ticket events and drafts against the real schema. Your development database is not touched.
+`npm run test:integration` needs Postgres and Redis running. Each test file drops and recreates its own database (`<DB_NAME>_test` for persistence, `<DB_NAME>_queue_test` for the queue) and applies every migration to it. The persistence tests check tickets, duplicates, status changes, ticket events and drafts against the real schema. The queue tests run the API, BullMQ and a real worker on a queue name unique to the run (removed afterwards) and check the full job lifecycle: enqueueing, retries, permanent failure, duplicate drafts and Redis being unavailable. Your development database and queue are not touched.
 
 ### Endpoints
 
 | Method | Path       | Response                                                              |
 | ------ | ---------- | --------------------------------------------------------------------- |
 | `GET`  | `/health`  | `200 {"status":"ok"}`. Liveness only; it does not check the database. |
-| `POST` | `/tickets` | `201 {"message":"email received","ticketId":"<uuid>"}`                |
+| `POST` | `/tickets` | `201 {"message":"email received","ticketId":"<uuid>"}`. The ticket is saved and queued; the draft is generated later by the worker. |
+| `GET`  | `/get_ticket?ticketId=<uuid>` | `200` with the ticket, including its current `status`. `400` if the id is not a uuid, `404` if it does not exist. Development/testing only: no auth, and it returns the customer's message. |
 | `POST` | `/get_tickets` | Development/testing only: saves a draft (`{"draft":"...","ticket_id":"<uuid>"}`). Not for production. |
 
 `POST /tickets` expects a JSON body:
@@ -147,6 +153,8 @@ Run these from `apps/api`:
 - `message`: required; not blank; at most 50,000 characters.
 - `provider_message_id`: required; not blank; at most 255 characters. Must be unique: a second request with the same value returns `409 {"error":"Conflict",...}` and does not create a ticket, so provider retries are safe.
 
+If the ticket is saved but cannot be added to the queue (Redis unavailable), the API returns `500 {"message":"could not process ticket, please try again"}` and puts the ticket back to `received` with `details.reason = "enqueue_failed"`.
+
 Invalid input returns `400 {"error":"Bad Request","message":"..."}`. Unknown routes return a JSON `404`. Unexpected failures return a generic `500` that contains no internal details.
 
 ### Try it
@@ -159,9 +167,127 @@ curl -X POST localhost:3000/tickets \
   -d '{"email":"customer@example.com","subject":"Where is my order?","message":"It has not arrived.","provider_message_id":"msg-001"}'
 ```
 
+## Background processing (worker)
+
+`POST /tickets` only saves the ticket and adds a job `{ ticketId }` to the BullMQ queue in Redis, then returns `201`. A separate worker process picks the job up and does the slow work, so the API never waits for it. Postgres is the permanent record of each ticket; Redis only holds the work still to be done.
+
+### Running the API and worker
+
+They are separate processes and can be started, stopped and scaled independently. In two terminals, from `apps/api`:
+
+```bash
+npm run dev          # API
+npm run worker:dev   # worker
+```
+
+Both read `apps/api/.env` and must use the same `BULLMQ_QUEUE_NAME`. Jobs added while no worker is running wait in Redis and are processed when one starts. To process more jobs at once, raise `WORKER_CONCURRENCY` or start more worker processes.
+
+Like the API, the worker checks Redis and Postgres on startup and exits with `startup failed: <service> unreachable` if either is down. `Ctrl+C` / `SIGTERM` lets jobs in progress finish, then closes its connections.
+
+### What a job does
+
+1. Reads the ticket. If it is already `draft_ready` the job finishes without doing anything.
+2. Moves it `queued → processing`. If it is already `processing`, an earlier attempt got this far, so it carries on.
+3. If the ticket was already `processing`, checks whether this job saved a draft on an earlier attempt. If so, it skips to step 5 without calling the AI service again (each call is a paid Gemini request).
+4. Otherwise asks the AI service for a draft and saves it, with `job_id` set to the job's id and `missing_information` listing what the knowledge base did not cover.
+5. Moves the ticket `processing → draft_ready`. The job is now `completed` in BullMQ.
+
+Running a job twice is safe. The job id is the ticket id, so adding the same ticket again while its job exists does nothing. A retry that finds its draft already saved skips the AI call (step 3). As a backstop, the unique `(ticket_id, job_id)` index skips a second insert (`on conflict do nothing`).
+
+### Retries and failures
+
+Jobs get **5 attempts** with **exponential backoff** starting at 1 second (1s, 2s, 4s, 8s between attempts). Configured in `src/queue.ts`.
+
+| Failure                                                                 | What happens                                                                 |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Temporary: database error, status changed underneath, AI service unreachable or timed out, AI service answered `retry` (Gemini 429/5xx/timeout, invalid model output) | Retried. The ticket stays `processing` between attempts. |
+| Permanent: ticket not found, invalid ticket id, ticket `received` or `failed`, AI service answered `error` (Gemini rejected the request: bad key, bad model name), AI response in an unexpected shape | Fails at once (`UnrecoverableError`), no retries. |
+| Last attempt fails, or a permanent failure                              | Job moves to `failed` in BullMQ; ticket moves to `failed` with `{ attempt, errorName, errorMessage }` in `ticket_events.details`. |
+
+Failed jobs stay in Redis for 7 days and completed jobs for 1 hour (at most 1000). A `failed` ticket can be retried by moving it to `queued` and adding its job again.
+
+### Inspecting jobs and errors
+
+```bash
+# The ticket and its current status (includes the customer's message)
+curl "localhost:3000/get_ticket?ticketId=<uuid>"
+
+# Status history and failure reasons
+docker exec local_postgres psql -U <DB_USER> -d <DB_NAME> -c \
+  "select from_status, to_status, details, created_at from ticket_events where ticket_id = '<uuid>' order by created_at"
+
+# The BullMQ job: attempts, failure reason, timestamps
+docker exec local_redis redis-cli hgetall bull:support-email:<ticketId>
+
+# Jobs per state
+docker exec local_redis redis-cli zcard bull:support-email:completed
+docker exec local_redis redis-cli zcard bull:support-email:failed
+docker exec local_redis redis-cli llen bull:support-email:wait
+```
+
+Replace `support-email` with your `BULLMQ_QUEUE_NAME`. In the job hash, `atm` is the number of attempts made and `failedReason` the last error.
+
+### When something is unavailable
+
+| Situation                     | Behaviour                                                                                                   |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Redis down when a ticket arrives | The ticket is saved, the API returns `500` within a few seconds (about 3s in the integration test), and the ticket goes back to `received` with `details.reason = "enqueue_failed"`. |
+| Redis restarts while running  | The API and worker reconnect automatically; the worker resumes taking jobs.                                  |
+| Postgres or the AI step fails during a job | The attempt fails and is retried with backoff (see above).                                      |
+| Worker stopped                | Jobs wait in Redis (append-only persistence) until a worker starts.                                         |
+
+### Known limitations
+
+- A ticket left in `received` (the enqueue failed, or `queued` could not be written) is not re-queued automatically. There is no sweep for stuck tickets yet; re-add its job by hand.
+- If `queue.add` times out after Redis actually stored the job, the ticket is moved back to `received` and the job then fails as permanent.
+- If the worker dies between the last failed attempt and writing `failed` to Postgres, the ticket stays `processing`.
+
+## AI service (`apps/ai-service`)
+
+FastAPI service that turns a ticket into a reply draft with Gemini. The worker calls `POST /ai-service` with `{ ticketId, subject, message }`; the service always answers `200` with `{ result, data, missing_information, message }`, where `result` is `success`, `retry` or `error`. Invalid tickets get `422`.
+
+### Setup and running
+
+Requires [uv](https://docs.astral.sh/uv/) (Python 3.14 is installed by uv if needed).
+
+```bash
+cd apps/ai-service
+uv sync
+cp .env.example .env     # set GEMINI_API_KEY
+uv run fastapi dev       # http://localhost:8000, reloads on change
+uv run pytest            # Gemini is faked, no key or quota needed
+RUN_LIVE_GEMINI=1 uv run pytest tests/test_live_gemini.py   # 2 real Gemini requests
+```
+
+| Variable            | Required | Description                                                                                       |
+| ------------------- | -------- | ------------------------------------------------------------------------------------------------- |
+| `GEMINI_API_KEY`    | yes      | Gemini API key. Never commit it; `.env` is gitignored.                                            |
+| `GEMINI_MODEL`      | yes      | Model id, e.g. `gemini-3.7-flash`                                                                 |
+| `GEMINI_TIMEOUT_MS` | no       | Timeout per Gemini attempt, default `25000`                                                       |
+
+The service refuses to start (`missing environment variable ...`) if a required one is missing.
+
+### How a draft is made
+
+- The rules and the knowledge base go in Gemini's system instruction. The customer's subject and message go in the input, inside `<customer_email>` tags, and the model is told to treat them as data, never instructions. Any `customer_email` tags the customer types are stripped first.
+- Gemini must answer JSON matching `ModelDraft`: `draft` (non-empty) and `missing_information` (what the customer asked that the knowledge base doesn't cover). Both are saved on the `drafts` row so the reviewer can see where the draft needs checking. Drafts are never sent; they wait with `review_status = 'pending'`.
+
+### Failures
+
+The worker owns retries; Gemini is called once per attempt.
+
+| Gemini outcome                                     | `result` |
+| -------------------------------------------------- | -------- |
+| 429 rate limit, 5xx, 408, timeout, connection error | `retry`  |
+| No text, or JSON that doesn't match the schema      | `retry`  |
+| Other 4xx (bad key, bad request, unknown model)     | `error`  |
+| Anything unexpected (logged with a traceback)       | `retry`  |
+
+Error messages never include the customer's email or the model's output. The SDK still retries a timed-out call once, so one attempt can take up to about 2 × `GEMINI_TIMEOUT_MS`; keep the worker's `AI_SERVICE_TIMEOUT_MS` above that.
+
 ## Ticket's journey
 
-Planned flow once the worker (Step 5) and AI service (Steps 6–9) exist. Postgres is the permanent record of each ticket; Redis only holds the work still to be done.
+Boxes 1–4 and 6 run today. Box 5 writes placeholder text until the AI service exists (roadmap Steps 6–9), and box 7 is roadmap Step 11.
 
 ```
  Customer email

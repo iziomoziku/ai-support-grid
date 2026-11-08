@@ -6,11 +6,16 @@ import express, {
 } from "express";
 import { Controller } from "./controller.ts";
 import { DraftController } from "./get-ticket-controller.ts";
-import type { DraftService, TicketService } from "./types.ts";
+import type {
+  DraftService,
+  SubmitTicketService,
+  TicketService,
+} from "./types.ts";
 
 export const createApp = (useCase: {
   ticket: TicketService;
   draft: DraftService;
+  submit: SubmitTicketService;
 }): Express => {
   const app = express();
 
@@ -24,8 +29,10 @@ export const createApp = (useCase: {
     res.status(200).json({ status: "ok" });
   });
 
-  const controller = new Controller(useCase.ticket);
+  const controller = new Controller(useCase.ticket, useCase.submit);
   app.post("/tickets", controller.execute);
+
+  app.get("/get_ticket", controller.executeGet);
 
   const draftController = new DraftController(useCase.draft);
   app.post("/get_tickets", draftController.execute);
