@@ -16,12 +16,15 @@ type DraftResponse = {
   result: AIResultType;
   data: string | null;
   missing_information: string[];
+  // Optional so this worker keeps working against an ai-service that predates sources.
+  sources?: string[];
   message: string | null;
 };
 
 export type GeneratedDraft = {
   draft: string;
   missingInformation: string[];
+  sources: string[];
 };
 
 export const DEFAULT_AI_SERVICE_TIMEOUT_MS = 60_000;
@@ -79,7 +82,19 @@ export const GenerateDraft = async (
       );
     }
 
-    return { draft: data.data, missingInformation: data.missing_information };
+    // Missing sources = older ai-service: treat as none. Present but malformed = contract broken.
+    const sources = data.sources ?? [];
+    if (!isStringArray(sources)) {
+      throw new UnrecoverableError(
+        "AI service returned sources that is not a list of strings",
+      );
+    }
+
+    return {
+      draft: data.data,
+      missingInformation: data.missing_information,
+      sources,
+    };
   } catch (error) {
     if (error instanceof UnrecoverableError) throw error;
 
@@ -190,6 +205,7 @@ export const createTicketProcessor = ({
         ticketId,
         jobId,
         generated.missingInformation,
+        generated.sources,
       );
       ensure(saved.result, ["created", "duplicate"], ticketId);
     }

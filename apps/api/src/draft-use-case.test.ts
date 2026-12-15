@@ -36,7 +36,7 @@ describe("Draft.saveDraft", () => {
     assert.equal(saved.length, 1);
     assert.match(String(saved[0]?.[0]), /returning draft_id/);
     assert.match(String(saved[0]?.[0]), /on conflict \(ticket_id, job_id\) do nothing/);
-    assert.deepEqual(saved[0]?.[1], [TICKET_ID, DRAFT_TEXT, JOB_ID, []]);
+    assert.deepEqual(saved[0]?.[1], [TICKET_ID, DRAFT_TEXT, JOB_ID, [], []]);
   });
 
   it("saves what the knowledge base did not cover alongside the draft", async () => {
@@ -53,7 +53,24 @@ describe("Draft.saveDraft", () => {
     await draft.saveDraft(DRAFT_TEXT, TICKET_ID, JOB_ID, ["international shipping"]);
 
     assert.match(String(saved[0]?.[0]), /missing_information/);
-    assert.deepEqual(saved[0]?.[1], [TICKET_ID, DRAFT_TEXT, JOB_ID, ["international shipping"]]);
+    assert.deepEqual(saved[0]?.[1], [TICKET_ID, DRAFT_TEXT, JOB_ID, ["international shipping"], []]);
+  });
+
+  it("saves the knowledge base sources the draft relied on", async () => {
+    const saved: unknown[][] = [];
+    const draft = new Draft({
+      save: async (query, values) => {
+        saved.push([query, values]);
+        return rowsResult([{ draft_id: DRAFT_ID }]);
+      },
+      get: unused,
+      update: unused,
+    });
+
+    await draft.saveDraft(DRAFT_TEXT, TICKET_ID, JOB_ID, [], ["refund-policy#1", "refund-policy#2"]);
+
+    assert.match(String(saved[0]?.[0]), /sources/);
+    assert.deepEqual(saved[0]?.[1], [TICKET_ID, DRAFT_TEXT, JOB_ID, [], ["refund-policy#1", "refund-policy#2"]]);
   });
 
   it("reports a duplicate when this job already saved a draft for the ticket", async () => {

@@ -61,7 +61,7 @@ describe("migrations", () => {
     );
     assert.deepEqual(
       tables.map((row) => row.table_name),
-      ["drafts", "pgmigrations", "ticket_events", "tickets", "users"],
+      ["drafts", "kb_chunks", "kb_documents", "pgmigrations", "ticket_events", "tickets", "users"],
     );
   });
 

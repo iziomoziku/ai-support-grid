@@ -33,6 +33,7 @@ const AI_SERVICE_DIR = fileURLToPath(new URL("../../ai-service", import.meta.url
 // Matches apps/ai-service/tests/fake_app.py
 const FAKE_DRAFT = "this is a test";
 const FAKE_MISSING_INFORMATION = ["international shipping"];
+const FAKE_SOURCES = ["refund-policy#0"];
 
 const freePort = async () => {
   const probe = createServer().listen(0, "127.0.0.1");
@@ -81,10 +82,11 @@ after(async () => {
 });
 
 describe("Node.js to Python AI service", () => {
-  it("returns the draft and what the knowledge base did not cover", async () => {
+  it("returns the draft, what the knowledge base did not cover, and the sources", async () => {
     assert.deepEqual(await GenerateDraft(record, aiUrl), {
       draft: FAKE_DRAFT,
       missingInformation: FAKE_MISSING_INFORMATION,
+      sources: FAKE_SOURCES,
     });
   });
 
@@ -173,7 +175,7 @@ describe("worker with the Python AI service", () => {
     });
     await Promise.all([worker.waitUntilReady(), queueEvents.waitUntilReady()]);
 
-    const submitted = await new SubmitTicket(ticket, queue).submit({
+    const submitted = await new SubmitTicket(ticket, queue).execute({
       email: "customer@example.com",
       subject: "Refund",
       message: "Please refund order 1234",
@@ -188,12 +190,17 @@ describe("worker with the Python AI service", () => {
       [ticketId],
     );
     const { rows: drafts } = await db.get(
-      "select draft, job_id, missing_information from drafts where ticket_id = $1",
+      "select draft, job_id, missing_information, sources from drafts where ticket_id = $1",
       [ticketId],
     );
     assert.equal(tickets[0].status, "draft_ready");
     assert.deepEqual(drafts, [
-      { draft: FAKE_DRAFT, job_id: ticketId, missing_information: FAKE_MISSING_INFORMATION },
+      {
+        draft: FAKE_DRAFT,
+        job_id: ticketId,
+        missing_information: FAKE_MISSING_INFORMATION,
+        sources: FAKE_SOURCES,
+      },
     ]);
   });
 });

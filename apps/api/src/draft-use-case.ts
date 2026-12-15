@@ -19,6 +19,7 @@ export class Draft {
     ticketId: string,
     job_id: string,
     missingInformation: string[] = [],
+    sources: string[] = [],
   ): Promise<Result<string>> {
     if (!validate(ticketId) || !ticketId) {
       return {
@@ -26,8 +27,8 @@ export class Draft {
       };
     }
     const query =
-      "insert into drafts (ticket_id, draft, job_id, missing_information) values ($1, $2, $3, $4) on conflict (ticket_id, job_id) do nothing returning draft_id";
-    const values = [ticketId, draft, job_id, missingInformation];
+      "insert into drafts (ticket_id, draft, job_id, missing_information, sources) values ($1, $2, $3, $4, $5) on conflict (ticket_id, job_id) do nothing returning draft_id";
+    const values = [ticketId, draft, job_id, missingInformation, sources];
 
     try {
       const { rows } = await this.db.save(query, values);

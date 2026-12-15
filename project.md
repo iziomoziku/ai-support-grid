@@ -26,7 +26,7 @@ The repository already exists and contains the initial service structure.
 
 The Node.js API foundation has been coded, but it must be verified before it is marked complete.
 
-**As of 2026-11-03:** Steps 1–7 are complete (Step 7 defers usage and latency recording to Step 12). Step 8 (Knowledge Base and RAG) is next.
+**As of 2026-12-14:** Steps 1–8 are complete (Step 7 defers usage and latency recording to Step 12; Step 8 robustness items are under Deferred Hardening). Step 9 (Multi-Agent Workflow) is next.
 
 Do not assume a task is complete because files exist. Verify its implementation, run relevant tests, inspect errors, and provide evidence.
 
@@ -602,30 +602,30 @@ Do not move forward until the existing API foundation has been verified.
 
 ### Tasks
 
-- [ ] Create a fictional company knowledge base containing refund, shipping, warranty, and billing policies.
-- [ ] Implement a document ingestion pipeline.
-- [ ] Split documents into meaningful chunks.
-- [ ] Preserve document IDs, titles, sections, and other useful metadata.
-- [ ] Select a compatible embedding model and document its configuration.
-- [ ] Generate embeddings for the knowledge chunks.
-- [ ] Store chunks and embeddings in pgvector.
-- [ ] Implement semantic similarity search.
-- [ ] Retrieve the most relevant documents for each customer request.
-- [ ] Apply appropriate metadata and tenant filters.
-- [ ] Pass retrieved evidence into the LLM prompt.
-- [ ] Require the model to identify supporting sources.
-- [ ] Handle empty, irrelevant, or conflicting search results.
-- [ ] Test retrieval using representative customer questions.
+- [x] Create a fictional company knowledge base containing refund, shipping, warranty, and billing policies.
+- [x] Implement a document ingestion pipeline.
+- [x] Split documents into meaningful chunks.
+- [x] Preserve document IDs, titles, sections, and other useful metadata.
+- [x] Select a compatible embedding model and document its configuration.
+- [x] Generate embeddings for the knowledge chunks.
+- [x] Store chunks and embeddings in pgvector.
+- [x] Implement semantic similarity search.
+- [x] Retrieve the most relevant documents for each customer request.
+- [x] Apply appropriate metadata and tenant filters.
+- [x] Pass retrieved evidence into the LLM prompt.
+- [x] Require the model to identify supporting sources.
+- [x] Handle empty, irrelevant, or conflicting search results.
+- [x] Test retrieval using representative customer questions.
 
 ### Acceptance Criteria
 
-- [ ] Documents can be ingested and indexed.
-- [ ] Re-ingesting documents does not create uncontrolled duplicates.
-- [ ] Relevant policy chunks are retrieved for known questions.
-- [ ] Retrieved documents include source metadata.
-- [ ] The model receives retrieved context before drafting.
-- [ ] Missing evidence causes clarification or escalation instead of fabricated policies.
-- [ ] Retrieval tests demonstrate acceptable relevance.
+- [x] Documents can be ingested and indexed.
+- [x] Re-ingesting documents does not create uncontrolled duplicates.
+- [x] Relevant policy chunks are retrieved for known questions.
+- [x] Retrieved documents include source metadata.
+- [x] The model receives retrieved context before drafting.
+- [x] Missing evidence causes clarification or escalation instead of fabricated policies.
+- [x] Retrieval tests demonstrate acceptable relevance.
 
 ---
 
@@ -819,6 +819,26 @@ For the MVP, approval records the decision. Email delivery can be implemented as
 - [ ] Production credentials are not committed.
 - [ ] Database migration and recovery procedures are documented.
 - [ ] A real test email can pass through the deployed system and produce a human-reviewable draft.
+
+---
+
+## Deferred Hardening (do last)
+
+Robustness work postponed so the main roadmap keeps moving. Pick these up after Step 14.
+
+### KB ingestion (Step 8)
+
+- [ ] Classify Gemini errors in `ingest()`: stop the run on permanent errors (400/401/403/404); skip the document and continue on transient ones (429, 5xx, timeout, connection).
+- [ ] Return the failed document ids and exit non-zero when any failed.
+- [x] Create the Postgres connection pool once per run instead of once per query. (done in R4)
+- [ ] Delete rows for `.md` files that were removed from `knowledge_base/`.
+- [ ] Chunker: keep line breaks between bullets, skip empty sections, reject text before the first `## ` heading.
+- [ ] Parser: allow `---` inside a frontmatter value.
+
+### KB retrieval (Step 8)
+
+- [ ] Classify retrieval errors in `generateDraft`. `embed_query` raises `google.genai.errors.ClientError`/`ServerError` (not the `interactions` error classes), and Postgres raises `psycopg.OperationalError`; today all of them fall into the generic `except Exception` and return `retry`, so a permanent 400/401 from the embed call is retried until BullMQ gives up.
+- [ ] `main.lifespan` opens the Postgres pool before reading `GEMINI_API_KEY`/`GEMINI_MODEL`; if config is missing, startup fails without closing the pool. Read config first, or close the pool in a `try/finally`.
 
 ---
 

@@ -189,7 +189,7 @@ Like the API, the worker checks Redis and Postgres on startup and exits with `st
 1. Reads the ticket. If it is already `draft_ready` the job finishes without doing anything.
 2. Moves it `queued → processing`. If it is already `processing`, an earlier attempt got this far, so it carries on.
 3. If the ticket was already `processing`, checks whether this job saved a draft on an earlier attempt. If so, it skips to step 5 without calling the AI service again (each call is a paid Gemini request).
-4. Otherwise asks the AI service for a draft and saves it, with `job_id` set to the job's id and `missing_information` listing what the knowledge base did not cover.
+4. Otherwise asks the AI service for a draft and saves it, with `job_id` set to the job's id, `missing_information` listing what the knowledge base did not cover, and `sources` listing the knowledge base chunks it relied on.
 5. Moves the ticket `processing → draft_ready`. The job is now `completed` in BullMQ.
 
 Running a job twice is safe. The job id is the ticket id, so adding the same ticket again while its job exists does nothing. A retry that finds its draft already saved skips the AI call (step 3). As a backstop, the unique `(ticket_id, job_id)` index skips a second insert (`on conflict do nothing`).
@@ -244,7 +244,7 @@ Replace `support-email` with your `BULLMQ_QUEUE_NAME`. In the job hash, `atm` is
 
 ## AI service (`apps/ai-service`)
 
-FastAPI service that turns a ticket into a reply draft with Gemini. The worker calls `POST /ai-service` with `{ ticketId, subject, message }`; the service always answers `200` with `{ result, data, missing_information, message }`, where `result` is `success`, `retry` or `error`. Invalid tickets get `422`.
+FastAPI service that turns a ticket into a reply draft with Gemini, grounded in policy documents retrieved from pgvector. The worker calls `POST /ai-service` with `{ ticketId, subject, message }`; the service always answers `200` with `{ result, data, missing_information, sources, message }`, where `result` is `success`, `retry` or `error`. Invalid tickets get `422`.
 
 ### Setup and running
 
@@ -253,24 +253,45 @@ Requires [uv](https://docs.astral.sh/uv/) (Python 3.14 is installed by uv if nee
 ```bash
 cd apps/ai-service
 uv sync
-cp .env.example .env     # set GEMINI_API_KEY
-uv run fastapi dev       # http://localhost:8000, reloads on change
-uv run pytest            # Gemini is faked, no key or quota needed
-RUN_LIVE_GEMINI=1 uv run pytest tests/test_live_gemini.py   # 2 real Gemini requests
+cp .env.example .env     # set GEMINI_API_KEY and DATABASE_URL
+# once: apply the API's migrations (creates kb_documents/kb_chunks), then ingest the knowledge base
+(cd ../api && npm run migrate:up)
+uv run python src/ingest.py
+uv run fastapi dev src/main.py   # http://localhost:8000, reloads on change
+uv run pytest            # Gemini is faked; ingestion tests use Postgres and skip if it is down
+RUN_LIVE_GEMINI=1 uv run pytest tests/test_live_gemini.py tests/test_live_retrieval.py   # real Gemini + KB, ~11 embedding and 3 draft requests
 ```
 
-| Variable            | Required | Description                                                                                       |
-| ------------------- | -------- | ------------------------------------------------------------------------------------------------- |
-| `GEMINI_API_KEY`    | yes      | Gemini API key. Never commit it; `.env` is gitignored.                                            |
-| `GEMINI_MODEL`      | yes      | Model id, e.g. `gemini-3.7-flash`                                                                 |
-| `GEMINI_TIMEOUT_MS` | no       | Timeout per Gemini attempt, default `25000`                                                       |
+| Variable                 | Required | Description                                                                 |
+| ------------------------ | -------- | --------------------------------------------------------------------------- |
+| `GEMINI_API_KEY`         | yes      | Gemini API key. Never commit it; `.env` is gitignored.                      |
+| `GEMINI_MODEL`           | yes      | Drafting model id, e.g. `gemini-3.7-flash`                                  |
+| `GEMINI_EMBEDDING_MODEL` | yes      | Embedding model id, `gemini-embedding-001` (see below)                      |
+| `DATABASE_URL`           | yes      | Postgres with pgvector, the same database as the API                        |
+| `GEMINI_TIMEOUT_MS`      | no       | Timeout per Gemini attempt, default `25000`                                 |
 
-The service refuses to start (`missing environment variable ...`) if a required one is missing.
+The service refuses to start (`missing environment variable ...`) if a required one is missing, and fails at startup if Postgres is unreachable. The Postgres pool and Gemini client are created once in FastAPI's `lifespan` and the pool is closed at shutdown.
+
+Code lives directly in `src/` (no package folder); `pyproject.toml` sets `package = false` and puts `src` on pytest's path. Scripts in `src/scripts/` need `PYTHONPATH=src`.
+
+### Knowledge base
+
+Policy documents are Markdown files in `apps/ai-service/knowledge_base/`. Each starts with frontmatter (`id`, `title`, optional `tenant_id`, which defaults to `default`) and splits into sections with `## ` headings.
+
+**Ingestion** (`uv run python src/ingest.py`) loads every `.md` file, makes one chunk per `## ` section (text: `Title > Section` + body), embeds the chunks and upserts them into `kb_documents` / `kb_chunks`. A document is skipped when its content hash and embedding model are unchanged, so re-running is safe and cheap; an edited document is re-embedded and its chunks are updated in place by `(document_id, chunk_index)`, and chunks for removed sections are deleted. **Re-run it after editing the knowledge base.**
+
+**Embedding model:** `gemini-embedding-001`, 768 dimensions (`output_dimensionality=768`, matching the `vector(768)` column). Chunks are embedded with task type `RETRIEVAL_DOCUMENT`, customer emails with `RETRIEVAL_QUERY`. Changing the model means re-ingesting: the stored `embedding_model` no longer matches, so every document is re-embedded.
+
+**Retrieval** embeds `subject + message`, takes the 3 nearest chunks for the tenant by cosine distance (`<=>`, HNSW index), and keeps those with distance ≤ `THRESHOLD` (`0.40`, in `src/config.py`).
+
+**How the threshold was chosen:** `PYTHONPATH=src uv run python src/scripts/tune_threshold.py` runs 6 questions the KB answers and 2 it doesn't. The worst correct top match was 0.335 and the off-topic "What's your CEO's name?" was 0.45, so 0.40 drops clearly unrelated questions. A near miss like "Do you ship to Mars?" (0.336) cannot be separated by distance, since it is about shipping; the prompt's grounding rule handles it (the draft says the team will check and lists it in `missing_information`). Re-run the script after changing the embedding model or the knowledge base.
 
 ### How a draft is made
 
-- The rules and the knowledge base go in Gemini's system instruction. The customer's subject and message go in the input, inside `<customer_email>` tags, and the model is told to treat them as data, never instructions. Any `customer_email` tags the customer types are stripped first.
-- Gemini must answer JSON matching `ModelDraft`: `draft` (non-empty) and `missing_information` (what the customer asked that the knowledge base doesn't cover). Both are saved on the `drafts` row so the reviewer can see where the draft needs checking. Drafts are never sent; they wait with `review_status = 'pending'`.
+- The customer's email is embedded and the relevant knowledge base chunks are retrieved (above). Each chunk goes into Gemini's system instruction under a label like `[refund-policy#1]` (`document_id#chunk_index`). When nothing passes the threshold, the instruction says "No relevant policy was found for this email." and Gemini is still called, so the draft asks the team to check instead of guessing.
+- The customer's subject and message go in the input, inside `<customer_email>` tags, and the model is told to treat them as data, never instructions. Any `customer_email` tags the customer types are stripped first. Retrieved policy text is trusted and stays in the system instruction.
+- Rules: only state facts from the retrieved evidence; list anything not covered, and any conflict between chunks, in `missing_information`.
+- Gemini must answer JSON matching `ModelDraft`: `draft` (non-empty), `missing_information`, and `sources` (the labels it relied on). Cited labels that were not actually retrieved are dropped (and counted in a warning log). All three are saved on the `drafts` row (`draft`, `missing_information`, `sources`) so the reviewer can see what the draft is based on. Drafts are never sent; they wait with `review_status = 'pending'`.
 
 ### Failures
 
@@ -281,7 +302,7 @@ The worker owns retries; Gemini is called once per attempt.
 | 429 rate limit, 5xx, 408, timeout, connection error | `retry`  |
 | No text, or JSON that doesn't match the schema      | `retry`  |
 | Other 4xx (bad key, bad request, unknown model)     | `error`  |
-| Anything unexpected (logged with a traceback)       | `retry`  |
+| Anything unexpected (logged with a traceback), including retrieval failures (embedding call, Postgres) | `retry`  |
 
 Error messages never include the customer's email or the model's output. The SDK still retries a timed-out call once, so one attempt can take up to about 2 × `GEMINI_TIMEOUT_MS`; keep the worker's `AI_SERVICE_TIMEOUT_MS` above that.
 

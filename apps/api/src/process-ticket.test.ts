@@ -25,6 +25,7 @@ const AI_URL = "http://ai-service.test";
 const GENERATED: GeneratedDraft = {
   draft: "Your refund is on its way.",
   missingInformation: ["order 1234 delivery date"],
+  sources: ["refund-policy#1"],
 };
 
 const unused = async (): Promise<never> => {
@@ -73,8 +74,8 @@ const setup = ({
     },
   };
   const draft: DraftService = {
-    saveDraft: async (text, ticketId, jobId, missingInformation) => {
-      calls.push(["saveDraft", text, ticketId, jobId, missingInformation]);
+    saveDraft: async (text, ticketId, jobId, missingInformation, sources) => {
+      calls.push(["saveDraft", text, ticketId, jobId, missingInformation, sources]);
       return saveDraft;
     },
     getDraft: unused,
@@ -115,6 +116,7 @@ describe("ticket processor", () => {
         TICKET_ID,
         TICKET_ID,
         ["order 1234 delivery date"],
+        ["refund-policy#1"],
       ],
       ["update", "draft_ready"],
     ]);
@@ -381,6 +383,7 @@ describe("GenerateDraft", () => {
       result: "success",
       data: "Your refund is on its way.",
       missing_information: [],
+      sources: ["refund-policy#1"],
       message: null,
     });
   });
@@ -389,6 +392,7 @@ describe("GenerateDraft", () => {
     assert.deepEqual(await GenerateDraft(record, baseUrl), {
       draft: "Your refund is on its way.",
       missingInformation: [],
+      sources: ["refund-policy#1"],
     });
     assert.deepEqual(received, [
       {
@@ -409,6 +413,22 @@ describe("GenerateDraft", () => {
     assert.deepEqual(await GenerateDraft(record, baseUrl), {
       draft: "We will check and get back to you.",
       missingInformation: ["international shipping to Canada"],
+      sources: [],
+    });
+  });
+
+  it("treats a response without sources as no sources (ai-service that predates sources)", async () => {
+    respond = reply(200, {
+      result: "success",
+      data: "Your refund is on its way.",
+      missing_information: [],
+      message: null,
+    });
+
+    assert.deepEqual(await GenerateDraft(record, baseUrl), {
+      draft: "Your refund is on its way.",
+      missingInformation: [],
+      sources: [],
     });
   });
 
@@ -432,6 +452,8 @@ describe("GenerateDraft", () => {
     ["a draft without missing_information", { result: "success", data: "hi" }],
     ["missing_information that is not a list", { result: "success", data: "hi", missing_information: "Canada" }],
     ["missing_information with a non-string item", { result: "success", data: "hi", missing_information: [42] }],
+    ["sources that is not a list", { result: "success", data: "hi", missing_information: [], sources: "refund-policy#1" }],
+    ["sources with a non-string item", { result: "success", data: "hi", missing_information: [], sources: [1] }],
     ["a null body", null],
   ] as const) {
     it(`fails without retrying for ${name}`, async () => {

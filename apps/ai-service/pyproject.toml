@@ -10,18 +10,15 @@ requires-python = ">=3.14"
 dependencies = [
     "fastapi[standard]>=0.162.0",
     "google-genai>=2.34.0",
+    "psycopg[binary,pool]>=3.3.9",
     "python-dotenv>=1.2.4",
 ]
 
-[project.scripts]
-ai-service = "ai_service:main"
+[tool.uv]
+package = false
 
-[tool.fastapi]
-entrypoint = "ai_service.main:app"
-
-[build-system]
-requires = ["uv_build>=0.13.6,<0.14.0"]
-build-backend = "uv_build"
+[tool.pytest.ini_options]
+pythonpath = ["src"]
 
 [dependency-groups]
 dev = [

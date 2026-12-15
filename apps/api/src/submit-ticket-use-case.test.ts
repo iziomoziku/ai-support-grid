@@ -51,7 +51,7 @@ describe("SubmitTicket.submit", () => {
   it("saves the ticket, marks it queued, then adds a job keyed by the ticket id", async () => {
     const { calls, submit } = setup();
 
-    const result = await submit.submit(request);
+    const result = await submit.execute(request);
 
     assert.deepEqual(result, { result: "created", data: { ticketId: TICKET_ID } });
     assert.deepEqual(calls, [
@@ -65,7 +65,7 @@ describe("SubmitTicket.submit", () => {
     it(`returns ${outcome} without queueing when the ticket is not saved`, async () => {
       const { calls, submit } = setup({ save: { result: outcome } });
 
-      const result = await submit.submit(request);
+      const result = await submit.execute(request);
 
       assert.deepEqual(result, { result: outcome });
       assert.deepEqual(calls, [["save"]]);
@@ -76,7 +76,7 @@ describe("SubmitTicket.submit", () => {
     t.mock.method(console, "error", () => {});
     const { calls, submit } = setup({ update: () => ({ result: "failed" }) });
 
-    const result = await submit.submit(request);
+    const result = await submit.execute(request);
 
     assert.deepEqual(result, { result: "failed" });
     assert.equal(calls.some(([name]) => name === "add"), false);
@@ -90,7 +90,7 @@ describe("SubmitTicket.submit", () => {
       },
     });
 
-    const result = await submit.submit(request);
+    const result = await submit.execute(request);
 
     assert.deepEqual(result, { result: "queue_error", data: { ticketId: TICKET_ID } });
     assert.deepEqual(calls.at(-1), [

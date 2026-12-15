@@ -73,7 +73,7 @@ const recordingSubmit = ({
 }: { result?: Result<{ ticketId: string }> } = {}) => {
   const calls: CustomerRequest[] = [];
   const submit: SubmitTicketService = {
-    submit: async (request) => {
+    execute: async (request) => {
       calls.push(request);
       return result;
     },
@@ -282,7 +282,7 @@ describe("POST /tickets", () => {
   it("returns a generic 500 without internal details when saving throws", async (t) => {
     t.mock.method(console, "error", () => {});
     const baseUrl = await start({
-      submit: async () => {
+      execute: async () => {
         throw new Error("connect ECONNREFUSED 10.0.0.5:5432");
       },
     });

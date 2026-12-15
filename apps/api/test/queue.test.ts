@@ -51,9 +51,14 @@ let generateDraft: GenerateDraft;
 let generateCalls = 0;
 let failDraftReadyUpdates = 0;
 
-const generated = (draft = "Your refund is on its way.", missingInformation: string[] = []) => ({
+const generated = (
+  draft = "Your refund is on its way.",
+  missingInformation: string[] = [],
+  sources: string[] = [],
+) => ({
   draft,
   missingInformation,
+  sources,
 });
 
 const workerTicket: TicketService = {
@@ -180,7 +185,7 @@ describe("queue lifecycle", () => {
     const gate = new Promise<void>((resolve) => (release = resolve));
     generateDraft = async () => {
       await gate;
-      return generated("Your refund is on its way.", ["order 1234 delivery date"]);
+      return generated("Your refund is on its way.", ["order 1234 delivery date"], ["refund-policy#1"]);
     };
 
     const { status, body } = await postTicket();
@@ -201,10 +206,12 @@ describe("queue lifecycle", () => {
       { draft: "Your refund is on its way.", job_id: ticketId },
     ]);
     const { rows } = await db.get(
-      "select missing_information from drafts where ticket_id = $1",
+      "select missing_information, sources from drafts where ticket_id = $1",
       [ticketId],
     );
-    assert.deepEqual(rows, [{ missing_information: ["order 1234 delivery date"] }]);
+    assert.deepEqual(rows, [
+      { missing_information: ["order 1234 delivery date"], sources: ["refund-policy#1"] },
+    ]);
     assert.deepEqual(
       (await transitions(ticketId)).map((e) => `${e.from_status}->${e.to_status}`),
       ["received->queued", "queued->processing", "processing->draft_ready"],

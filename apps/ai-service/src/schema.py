@@ -19,6 +19,7 @@ class DraftResponse(BaseModel):
     result: ResultTypes
     data: str | None = None
     missing_information: list[str] = []
+    sources: list[str] = []
     message: str | None = None
 
 class ModelDraft(BaseModel):
@@ -28,3 +29,12 @@ class ModelDraft(BaseModel):
     missing_information: list[NonEmptyStr] = Field(
         description="Each thing the customer asked about that the knowledge base does not cover. Empty when everything is covered."
     )
+    sources: list[str] = Field(
+        description=(
+            "The labels of the knowledge base entries the draft relies on, copied exactly "
+            "without the square brackets, e.g. \"refund-policy#1\". Only the label, never the entry text. "
+            "Only cite entries that support something stated in the draft. Empty when no entry was used."
+        )
+    )
+    
+    
