@@ -20,9 +20,6 @@ load_dotenv()
 def get_draft_use_case(request: Request) -> GenerateDraftUseCase:
     return request.app.state.draft_use_case
 
-# @lru_cache
-# def get_db(request: Request) -> PostgresDB:
-#     return request.app.state.db
 
 
 @asynccontextmanager
@@ -39,7 +36,6 @@ async def lifespan(app: FastAPI):
 
     app.state.draft_use_case = draft_use_case
     
-    # app.dependency_overrides.get(get_draft_use_case, get_draft_use_case)()
     yield
     db_pool.close()
 

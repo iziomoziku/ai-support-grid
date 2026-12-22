@@ -3,6 +3,7 @@ from uuid import UUID
 from typing import Annotated
 from enum import StrEnum
 
+
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 class TicketRecord(BaseModel):
@@ -36,5 +37,3 @@ class ModelDraft(BaseModel):
             "Only cite entries that support something stated in the draft. Empty when no entry was used."
         )
     )
-    
-    

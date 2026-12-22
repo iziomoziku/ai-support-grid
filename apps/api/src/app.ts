@@ -6,24 +6,30 @@ import express, {
 } from "express";
 import { Controller } from "./controller.ts";
 import { DraftController } from "./get-ticket-controller.ts";
+import { TicketQueryController } from "./ticket-query-controller.ts";
 import type {
   DraftService,
   SubmitTicketService,
+  TicketQueryService,
   TicketService,
 } from "./types.ts";
 
-export const createApp = (useCase: {
-  ticket: TicketService;
-  draft: DraftService;
-  submit: SubmitTicketService;
-}): Express => {
+export const createApp = (
+  useCase: {
+    ticket: TicketService;
+    draft: DraftService;
+    submit: SubmitTicketService;
+    queries: TicketQueryService;
+  },
+  options: { webDir?: string } = {},
+): Express => {
   const app = express();
 
   app.use(express.json());
 
-  app.get("/", (req: Request, res: Response) => {
-    res.send("Welcome!!");
-  });
+  if (options.webDir) {
+    app.use(express.static(options.webDir));
+  }
 
   app.get("/health", (req: Request, res: Response) => {
     res.status(200).json({ status: "ok" });
@@ -31,6 +37,10 @@ export const createApp = (useCase: {
 
   const controller = new Controller(useCase.ticket, useCase.submit);
   app.post("/tickets", controller.execute);
+
+  const queryController = new TicketQueryController(useCase.queries);
+  app.get("/tickets", queryController.list);
+  app.get("/tickets/:ticketId", queryController.detail);
 
   app.get("/get_ticket", controller.executeGet);
 

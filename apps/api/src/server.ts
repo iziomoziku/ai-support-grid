@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { createApp } from "./app.ts";
 import { checkDependency, requireEnv } from "./config.ts";
 import { db } from "./db.ts";
@@ -6,6 +8,7 @@ import { createRedisClient, waitForRedis } from "./redis.ts";
 import { Ticket } from "./ticket-use-case.ts";
 import { createQueue } from "./queue.ts";
 import { SubmitTicket } from "./submit-ticket-use-case.ts";
+import { TicketQueries } from "./ticket-queries.ts";
 
 const port = Number(process.env.PORT ?? 3000);
 if (!Number.isInteger(port) || port <= 0) {
@@ -34,9 +37,15 @@ const useCases = {
   ticket,
   draft: new Draft(db),
   submit: new SubmitTicket(ticket, queue),
+  queries: new TicketQueries(db),
 };
 
-const app = createApp(useCases);
+const webDir = join(import.meta.dirname, "../../web/dist");
+if (!existsSync(join(webDir, "index.html"))) {
+  console.warn("web UI not built: run `npm run build` in apps/web");
+}
+
+const app = createApp(useCases, { webDir });
 
 const server = app.listen(port, (error) => {
   if (error) {

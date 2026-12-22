@@ -1,6 +1,5 @@
 import logging
 import os
-import re
 
 from google import genai
 from google.genai.interactions import Interaction
@@ -11,6 +10,7 @@ from pydantic import ValidationError
 from kb_repository import RetrievedChunk
 from retriever import Retriever
 from schema import DraftResponse, ModelDraft, NonEmptyStr, ResultTypes
+from config import build_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -41,14 +41,6 @@ def valid_sources(cited: list[str], retrieved: list[RetrievedChunk]) -> list[str
     if dropped:
         logger.warning("dropped %d cited source(s) that were not retrieved", dropped)
     return kept
-
-
-EMAIL_TAG = re.compile(r"</?\s*customer_email\s*>", re.IGNORECASE)
-
-def build_prompt(subject: str, message: str) -> str:
-    subject = EMAIL_TAG.sub("", subject)
-    message = EMAIL_TAG.sub("", message)
-    return f"<customer_email>\nSubject: {subject}\n\n{message}\n</customer_email>"
 
 
 class GenerateDraftUseCase:

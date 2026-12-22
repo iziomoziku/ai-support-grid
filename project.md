@@ -4,7 +4,7 @@
 
 Build an automated customer support agent orchestration system using Node.js, Python, asynchronous job processing, vector search, and LLM-powered agents.
 
-The system will receive inbound customer emails, queue them for background processing, retrieve relevant company knowledge, route requests to specialized AI agents, and generate response drafts for human approval.
+The system will receive fake customer emails submitted through a web form, queue them for background processing, retrieve relevant company knowledge, and generate response drafts. Drafts are never sent to the customer.
 
 ### Architecture Decisions
 
@@ -16,8 +16,7 @@ The system will receive inbound customer emails, queue them for background proce
 - **Database:** PostgreSQL.
 - **Vector database:** Prefer pgvector for the initial MVP unless the existing implementation or architecture decisions specify otherwise.
 - **Response handling:** Draft responses only. Never automatically send customer emails in the MVP.
-- **Email ingestion:** Begin with a development endpoint or mock email provider; add a real inbound email webhook later.
-- **Agent orchestration:** Begin with an explicit Python workflow; introduce an orchestration framework only when justified.
+- **Email ingestion:** A web form submits fake customer emails to the API. There is no real email provider or webhook.
 - **Deployment:** Docker-based services, followed by CI/CD and production deployment.
 
 ### Current Project Status
@@ -26,7 +25,13 @@ The repository already exists and contains the initial service structure.
 
 The Node.js API foundation has been coded, but it must be verified before it is marked complete.
 
-**As of 2026-12-14:** Steps 1–8 are complete (Step 7 defers usage and latency recording to Step 12; Step 8 robustness items are under Deferred Hardening). Step 9 (Multi-Agent Workflow) is next.
+**As of 2026-12-14:** Steps 1–8 are complete (Step 7 defers usage and latency recording to Step 12; Step 8 robustness items are under Deferred Hardening). Step 10 (Fake Email Submission UI) was completed on 2026-12-19. Step 12 (Observability and AI Evaluations) is next.
+
+**Scope decision (2026-12-19):** Step 9 (Multi-Agent Workflow) was removed from the project.
+
+**Scope decision (2026-12-22):** Step 11 (Human Review and Approval) was removed from the project. There is no approve or reject flow; drafts are stored and shown in the web UI, and are never sent.
+
+Later steps keep their original numbers, so the roadmap goes 8, 10, 12, 13, 14.
 
 Do not assume a task is complete because files exist. Verify its implementation, run relevant tests, inspect errors, and provide evidence.
 
@@ -59,7 +64,7 @@ Follow these rules:
 13. Explain database migrations, queue behaviour, failure handling, and AI orchestration in beginner-friendly language.
 14. Keep customer email content and other sensitive data out of unnecessary logs.
 15. Implement one step at a time. Do not skip ahead because later features seem easy.
-16. Preserve the decisions already made: Gemini, BullMQ, and human-reviewed drafts.
+16. Preserve the decisions already made: Gemini, BullMQ, and draft-only responses that are never sent.
 
 ### Required workflow for every step
 
@@ -629,101 +634,35 @@ Do not move forward until the existing API foundation has been verified.
 
 ---
 
-## Step 9 — Implement the Multi-Agent Workflow
+## Step 10 — Build a Fake Email Submission UI ✅ COMPLETE (2026-12-19)
 
-**Goal:** Route support requests to specialized AI components.
+**Goal:** Submit a fake customer email from a web page and send it through the existing pipeline.
 
-### Tasks
-
-- [ ] Define a shared workflow state schema.
-- [ ] Implement a Triage Agent that classifies incoming emails.
-- [ ] Define supported categories: refund, shipping, billing, technical support, and general inquiry.
-- [ ] Define priority and escalation rules.
-- [ ] Implement specialist workflows for the supported categories.
-- [ ] Provide each specialist with relevant retrieved context.
-- [ ] Implement a response drafting stage.
-- [ ] Implement a Quality Review Agent.
-- [ ] Verify that the draft answers the customer's question.
-- [ ] Verify that important factual claims have supporting evidence.
-- [ ] Detect missing information and conflicting policies.
-- [ ] Escalate high-risk or unsupported requests to human review.
-- [ ] Persist each stage's status and significant decisions.
-- [ ] Handle failures at individual workflow stages.
-- [ ] Test the complete workflow with representative emails.
-
-### Acceptance Criteria
-
-- [ ] Incoming requests are assigned a category.
-- [ ] The appropriate specialist workflow runs.
-- [ ] Retrieved context is available to the drafting stage.
-- [ ] The reviewer can flag unsupported claims and missing evidence.
-- [ ] Escalation rules are enforced by application logic.
-- [ ] Workflow results are saved to PostgreSQL.
-- [ ] Failures can be diagnosed by examining ticket events and logs.
-- [ ] No workflow automatically sends customer emails.
-
-Do not introduce a multi-agent framework unless the current implementation demonstrates a clear need for one.
-
----
-
-## Step 10 — Add Real Email Ingestion
-
-**Goal:** Accept actual inbound emails through a provider webhook.
+**Scope decision (2026-12-19):** No real email provider, webhook, or inbound address. The page calls the existing `POST /tickets` endpoint, which already validates the request, saves the ticket, queues it, and rejects duplicates.
 
 ### Tasks
 
-- [ ] Select an inbound email provider.
-- [ ] Configure an inbound support email address.
-- [ ] Implement a webhook endpoint.
-- [ ] Verify webhook signatures.
-- [ ] Retrieve the complete email body using the provider's API when necessary.
-- [ ] Normalize email metadata.
-- [ ] Filter unwanted auto-replies and obvious processing loops.
-- [ ] Deduplicate provider events.
-- [ ] Persist the ticket before acknowledging successful processing.
-- [ ] Enqueue the ticket for background processing.
-- [ ] Handle provider retries safely.
-- [ ] Test duplicate webhook deliveries and malformed events.
+- [x] Decide where the UI lives and how it reaches the API. (2026-12-19: Express serves it as static files, so the page and the API share one address. 2026-12-20: replaced the plain form with a React app in `apps/web`; Express serves its build from `apps/web/dist`.)
+- [x] Build a form with the customer's email address, subject, and message.
+- [x] Generate a `provider_message_id` for each new email, and reuse it when the same submission is retried.
+- [x] Submit the form to `POST /tickets`.
+- [x] Show the ticket ID on success, and a clear message for validation, duplicate, and server errors.
+- [x] Show the ticket's status as it moves through the queue.
+- [x] Add read endpoints for the UI: `GET /tickets` lists tickets, and `GET /tickets/:ticketId` returns a ticket with its status history, latest draft, and cited knowledge base sections. (2026-12-20)
+- [x] Show each ticket's email, draft, missing information, and cited sources in the web UI. (2026-12-20)
+- [x] Test a successful submission, a duplicate submission, and a failed submission. (2026-12-19: checked in a headless browser, first against fake services, then against the real Postgres, Redis, worker, AI service, and Gemini.)
 
 ### Acceptance Criteria
 
-- [ ] A real inbound email creates a ticket.
-- [ ] The ticket is queued for processing.
-- [ ] Duplicate webhook deliveries do not create duplicate tickets.
-- [ ] Invalid webhook requests are rejected.
-- [ ] Provider failures are handled safely.
-- [ ] The webhook acknowledges requests promptly.
-- [ ] Outbound email sending remains disabled in the MVP.
+- [x] Submitting the form creates a ticket.
+- [x] The ticket is queued and produces a draft.
+- [x] Retrying the same submission does not create a second ticket.
+- [x] The user can see whether the submission succeeded or failed.
+- [x] No real email is received or sent.
 
----
+### Known Issue
 
-## Step 11 — Build Human Review and Approval
-
-**Goal:** Let support representatives inspect and approve AI-generated drafts.
-
-### Tasks
-
-- [ ] Create API endpoints for listing tickets.
-- [ ] Create an endpoint for retrieving a ticket and its processing history.
-- [ ] Create an endpoint for viewing a draft and its supporting documents.
-- [ ] Implement draft approval and rejection.
-- [ ] Store reviewer decisions and timestamps.
-- [ ] Prevent unauthorized users from approving drafts.
-- [ ] Ensure approval applies to the correct draft version.
-- [ ] Build a simple dashboard to review pending drafts.
-- [ ] Display the original email, classification, evidence, draft, and review status.
-- [ ] Test approval and rejection workflows.
-
-### Acceptance Criteria
-
-- [ ] A reviewer can inspect a ticket and its draft.
-- [ ] Supporting knowledge sources are visible.
-- [ ] A reviewer can approve or reject a draft.
-- [ ] Review decisions are persisted.
-- [ ] Unauthorized review actions are rejected.
-- [ ] No customer email is sent merely because a draft was generated.
-
-For the MVP, approval records the decision. Email delivery can be implemented as a separate, explicitly authorized future capability.
+A ticket can get stuck as `received` if adding it to the queue fails. The fix is listed under Deferred Hardening, in "Stuck tickets (Step 10)".
 
 ---
 
@@ -741,10 +680,9 @@ For the MVP, approval records the decision. Email delivery can be implemented as
 - [ ] Record model usage and estimated costs where available.
 - [ ] Add distributed tracing where practical.
 - [ ] Create a dataset of representative fictional support emails.
-- [ ] Test classification accuracy.
 - [ ] Evaluate retrieval relevance.
 - [ ] Evaluate whether drafts are supported by company policies.
-- [ ] Measure correct escalation behaviour.
+- [ ] Measure whether missing information is flagged correctly.
 - [ ] Run regression evaluations when prompts, models, or retrieval logic change.
 
 ### Acceptance Criteria
@@ -764,7 +702,7 @@ For the MVP, approval records the decision. Email delivery can be implemented as
 
 ### Tasks
 
-- [ ] Test repeated webhook delivery.
+- [ ] Test repeated submission of the same email.
 - [ ] Test worker crashes and job retries.
 - [ ] Test Python service outages.
 - [ ] Test LLM provider timeouts and rate limits.
@@ -797,7 +735,7 @@ For the MVP, approval records the decision. Email delivery can be implemented as
 ### Tasks
 
 - [ ] Create Dockerfiles for the API, worker, and Python service.
-- [ ] Containerize the dashboard if one exists.
+- [ ] Containerize the UI.
 - [ ] Configure Docker Compose for local development.
 - [ ] Separate development and production configurations.
 - [ ] Configure production secrets securely.
@@ -818,13 +756,17 @@ For the MVP, approval records the decision. Email delivery can be implemented as
 - [ ] The application can be deployed from a clean environment.
 - [ ] Production credentials are not committed.
 - [ ] Database migration and recovery procedures are documented.
-- [ ] A real test email can pass through the deployed system and produce a human-reviewable draft.
+- [ ] A fake email submitted through the UI can pass through the deployed system and produce a draft.
 
 ---
 
 ## Deferred Hardening (do last)
 
 Robustness work postponed so the main roadmap keeps moving. Pick these up after Step 14.
+
+### Stuck tickets (Step 10)
+
+- [ ] Re-queue tickets that were saved but never reached the queue. Today, if saving works but adding the job to Redis fails, the ticket goes back to `received` and nothing ever processes it. A retry of the same email is rejected as a duplicate, so retrying does not help either. Plan: find tickets with status `received` and add them to the queue when the server starts. Consider also running this on a timer, so a stuck ticket does not wait for the next restart. Re-adding is safe because the job id is the ticket id, and BullMQ ignores a second job with the same id.
 
 ### KB ingestion (Step 8)
 

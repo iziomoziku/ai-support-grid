@@ -12,6 +12,7 @@ await createTestDatabase(process.env.TEST_DB_NAME ?? `${requireEnv("DB_NAME")}_t
 const { db } = await import("../src/db.ts");
 const { Ticket } = await import("../src/ticket-use-case.ts");
 const { Draft } = await import("../src/draft-use-case.ts");
+const { TicketQueries } = await import("../src/ticket-queries.ts");
 
 after(async () => {
   await db.close();
@@ -324,5 +325,74 @@ describe("drafts", () => {
       data: saved.data,
     });
     assert.deepEqual(await draft.findDraftForJob(ticketId, "job-2"), { result: "not_found" });
+  });
+});
+
+describe("ticket queries", () => {
+  beforeEach(async () => {
+    await db.save("truncate kb_chunks, kb_documents cascade", []);
+  });
+
+  const addChunk = async (documentId: string, chunkIndex: number, section: string, content: string) => {
+    await db.save(
+      `insert into kb_documents (document_id, title, source_path, content_hash)
+       values ($1, 'Refund & Return Policy', 'refunds.md', 'hash')
+       on conflict (document_id) do nothing`,
+      [documentId],
+    );
+    await db.save(
+      `insert into kb_chunks (document_id, tenant_id, chunk_index, section, content, content_hash, embedding, embedding_model)
+       values ($1, 'default', $2, $3, $4, 'hash', $5, 'test-model')`,
+      [documentId, chunkIndex, section, content, `[${new Array(768).fill(0).join(",")}]`],
+    );
+  };
+
+  it("return a ticket with its status changes, latest draft and cited chunks", async () => {
+    const ticket = new Ticket(db);
+    const draft = new Draft(db);
+    const ticketId = await createTicket(ticket);
+    for (const status of ["queued", "processing", "draft_ready"] as const) {
+      assert.equal((await ticket.updateTicket(status, ticketId)).result, "updated");
+    }
+    await addChunk("refund-policy", 1, "Standard Return Window", "30 days from the date of delivery.");
+    await draft.saveDraft("old draft", ticketId, "job-1");
+    await db.save("update drafts set created_at = now() - interval '1 minute'", []);
+    await draft.saveDraft("You have 30 days.", ticketId, "job-2", ["refund time"], ["refund-policy#1", "gone#4"]);
+
+    const { result, data } = await new TicketQueries(db).getTicketDetail(ticketId);
+
+    assert.equal(result, "found");
+    assert.equal(data?.ticket.status, "draft_ready");
+    assert.equal(data?.ticket.message, "Please refund order 1234");
+    assert.deepEqual(
+      data?.events.map((event) => [event.from_status, event.to_status]),
+      [["received", "queued"], ["queued", "processing"], ["processing", "draft_ready"]],
+    );
+    assert.equal(data?.draft?.draft, "You have 30 days.");
+    assert.deepEqual(data?.draft?.missing_information, ["refund time"]);
+    assert.equal(data?.draft?.review_status, "pending");
+    assert.deepEqual(data?.draft?.sources, [
+      {
+        label: "refund-policy#1",
+        title: "Refund & Return Policy",
+        section: "Standard Return Window",
+        content: "30 days from the date of delivery.",
+      },
+      { label: "gone#4", title: null, section: null, content: null },
+    ]);
+  });
+
+  it("list tickets newest first with a short preview", async () => {
+    const ticket = new Ticket(db);
+    const first = await createTicket(ticket);
+    const second = (await ticket.saveTicket(newRequest({ message: "x".repeat(500) }))).data?.ticketId;
+    await db.save("update tickets set created_at = now() - interval '1 minute' where ticket_id = $1", [first]);
+
+    const { result, data } = await new TicketQueries(db).listTickets();
+
+    assert.equal(result, "found");
+    assert.deepEqual(data?.map((row) => row.ticket_id), [second, first]);
+    assert.equal(data?.[0]?.preview.length, 160);
+    assert.equal(data?.[1]?.preview, "Please refund order 1234");
   });
 });

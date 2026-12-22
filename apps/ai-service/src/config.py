@@ -2,6 +2,8 @@ import os
 from dotenv import load_dotenv
 from google import genai
 from pydantic import BaseModel
+import re
+
 
 load_dotenv()
 
@@ -13,7 +15,12 @@ class Config(BaseModel, arbitrary_types_allowed=True):
     THRESHOLD: float
 
 
+EMAIL_TAG = re.compile(r"</?\s*customer_email\s*>", re.IGNORECASE)
 
+def build_prompt(subject: str, message: str) -> str:
+    subject = EMAIL_TAG.sub("", subject)
+    message = EMAIL_TAG.sub("", message)
+    return f"<customer_email>\nSubject: {subject}\n\n{message}\n</customer_email>"
 
 def require_env(name: str) -> str:
     value = os.environ.get(name, "").strip()

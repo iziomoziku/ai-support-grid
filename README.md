@@ -1,6 +1,6 @@
 # AI Support Grid
 
-Automated customer-support orchestration: inbound emails become tickets, are processed in the background, and produce AI-generated reply drafts for human approval. See [project.md](project.md) for the roadmap and current status.
+Automated customer-support orchestration: inbound emails become tickets, are processed in the background, and produce AI-generated reply drafts. Drafts are never sent to the customer. See [project.md](project.md) for the roadmap and current status.
 
 ## Services
 
@@ -8,6 +8,7 @@ Automated customer-support orchestration: inbound emails become tickets, are pro
 | ----------------- | ---------------------------------------------------------------- |
 | `apps/api`        | Node.js + TypeScript (Express) API that accepts support requests, plus the BullMQ worker (`src/worker.ts`) that processes them |
 | `apps/ai-service` | Python FastAPI service the worker calls to write each draft with Gemini (see [AI service](#ai-service-appsai-service)) |
+| `apps/web`        | React + TypeScript (Vite) UI: an inbox of tickets, a live view of each ticket's path through the system, and a form to send test emails (see [Web UI](#web-ui-appsweb)) |
 
 ## Local infrastructure
 
@@ -133,6 +134,8 @@ Run these from `apps/api`:
 | Method | Path       | Response                                                              |
 | ------ | ---------- | --------------------------------------------------------------------- |
 | `GET`  | `/health`  | `200 {"status":"ok"}`. Liveness only; it does not check the database. |
+| `GET`  | `/tickets` | `200 {"tickets":[...]}`: the 50 newest tickets, each with a 160-character `preview` of the message and its `status`. Used by the web UI's inbox. |
+| `GET`  | `/tickets/<uuid>` | `200 {"ticket":{...},"events":[...],"draft":{...}\|null}`: the ticket with its message, every status change in order, and its latest draft. Each draft source comes back as `{label,title,section,content}`, looked up in the knowledge base; `title`, `section` and `content` are `null` if the chunk no longer exists. `400` if the id is not a uuid, `404` if it does not exist. No auth: development only. |
 | `POST` | `/tickets` | `201 {"message":"email received","ticketId":"<uuid>"}`. The ticket is saved and queued; the draft is generated later by the worker. |
 | `GET`  | `/get_ticket?ticketId=<uuid>` | `200` with the ticket, including its current `status`. `400` if the id is not a uuid, `404` if it does not exist. Development/testing only: no auth, and it returns the customer's message. |
 | `POST` | `/get_tickets` | Development/testing only: saves a draft (`{"draft":"...","ticket_id":"<uuid>"}`). Not for production. |
@@ -166,6 +169,29 @@ curl -X POST localhost:3000/tickets \
   -H 'content-type: application/json' \
   -d '{"email":"customer@example.com","subject":"Where is my order?","message":"It has not arrived.","provider_message_id":"msg-001"}'
 ```
+
+## Web UI (`apps/web`)
+
+A React app that shows the pipeline working. The inbox lists every ticket and its status. Opening a ticket shows its path through the system (API, Postgres, queue, worker, AI service, draft) with how long each part took, the customer's email, the AI draft, what the policies did not cover, and the cited policy sections. An open ticket refreshes every 1.2 seconds until it finishes; the inbox refreshes every 4 seconds. "New email" sends a test email through `POST /tickets`, with a few examples that match the knowledge base.
+
+The UI only reads tickets and sends test emails. Nothing is ever emailed to a customer.
+
+```bash
+cd apps/web
+npm install
+npm run build      # writes dist/, which the API serves at http://localhost:3000
+```
+
+The API serves `apps/web/dist` from its root address, so after a build you only need the API, worker and AI service running. If `dist/` is missing, the API logs `web UI not built` at startup and `/` returns a JSON 404.
+
+For UI work with hot reload, run `npm run dev` in `apps/web` and open the address Vite prints. Vite forwards `/tickets` and `/health` to the API at `http://localhost:3000` (change it with `API_URL`).
+
+| Command             | What it does                                              |
+| ------------------- | --------------------------------------------------------- |
+| `npm run dev`       | Start Vite with hot reload, forwarding API calls          |
+| `npm run build`     | Type-check, then build into `dist/`                       |
+| `npm test`          | Unit tests for the pipeline stages and timings (Node's test runner) |
+| `npm run typecheck` | Type-check with `tsc`                                     |
 
 ## Background processing (worker)
 
@@ -291,7 +317,7 @@ Policy documents are Markdown files in `apps/ai-service/knowledge_base/`. Each s
 - The customer's email is embedded and the relevant knowledge base chunks are retrieved (above). Each chunk goes into Gemini's system instruction under a label like `[refund-policy#1]` (`document_id#chunk_index`). When nothing passes the threshold, the instruction says "No relevant policy was found for this email." and Gemini is still called, so the draft asks the team to check instead of guessing.
 - The customer's subject and message go in the input, inside `<customer_email>` tags, and the model is told to treat them as data, never instructions. Any `customer_email` tags the customer types are stripped first. Retrieved policy text is trusted and stays in the system instruction.
 - Rules: only state facts from the retrieved evidence; list anything not covered, and any conflict between chunks, in `missing_information`.
-- Gemini must answer JSON matching `ModelDraft`: `draft` (non-empty), `missing_information`, and `sources` (the labels it relied on). Cited labels that were not actually retrieved are dropped (and counted in a warning log). All three are saved on the `drafts` row (`draft`, `missing_information`, `sources`) so the reviewer can see what the draft is based on. Drafts are never sent; they wait with `review_status = 'pending'`.
+- Gemini must answer JSON matching `ModelDraft`: `draft` (non-empty), `missing_information`, and `sources` (the labels it relied on). Cited labels that were not actually retrieved are dropped (and counted in a warning log). All three are saved on the `drafts` row (`draft`, `missing_information`, `sources`) so the web UI can show what the draft is based on. Drafts are never sent.
 
 ### Failures
 
@@ -308,7 +334,7 @@ Error messages never include the customer's email or the model's output. The SDK
 
 ## Ticket's journey
 
-Boxes 1–4 and 6 run today. Box 5 writes placeholder text until the AI service exists (roadmap Steps 6–9), and box 7 is roadmap Step 11.
+Every box runs today. The web UI (`apps/web`) shows each ticket's trip through boxes 1–7.
 
 ```
  Customer email
@@ -336,8 +362,8 @@ Boxes 1–4 and 6 run today. Box 5 writes placeholder text until the AI service 
       │
       ▼
 ┌─────────────────────────────┐
-│ 5. PROCESS  (Worker → Python│  triage → pgvector search → Gemini draft
-│              AI service)    │  → quality review
+│ 5. PROCESS  (Worker → Python│  pgvector search → Gemini draft
+│              AI service)    │  with cited sources
 │                (Redis) ◄────┼── (only lock renewals happen in the background)
 └─────────────────────────────┘
       │
@@ -349,12 +375,12 @@ Boxes 1–4 and 6 run today. Box 5 writes placeholder text until the AI service 
 │ in Postgres  │  │ (wait with backoff)         │
 │ status =     │  │ → WAITING → retry (step 4)  │
 │ "draft_ready"│  │ after max attempts: FAILED  │
-│ Redis: job   │  │ Postgres: "failed" /        │
-│ COMPLETED    │  │ "escalated"                 │
+│ Redis: job   │  │ Postgres: "failed"          │
+│ COMPLETED    │  │                             │
 └──────────────┘  └─────────────────────────────┘
       │
       ▼
 ┌─────────────────────────────┐
-│ 7. HUMAN REVIEW (Postgres)  │  agent approves or edits the draft
-└─────────────────────────────┘  never sent automatically (MVP rule)
+│ 7. STORED      (Postgres)   │  draft shown in the web UI,
+└─────────────────────────────┘  never sent to the customer
 ```

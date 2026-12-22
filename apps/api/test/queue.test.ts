@@ -21,6 +21,7 @@ const { db } = await import("../src/db.ts");
 const { Ticket } = await import("../src/ticket-use-case.ts");
 const { Draft } = await import("../src/draft-use-case.ts");
 const { SubmitTicket } = await import("../src/submit-ticket-use-case.ts");
+const { TicketQueries } = await import("../src/ticket-queries.ts");
 const { createApp } = await import("../src/app.ts");
 const { createQueue } = await import("../src/queue.ts");
 const { createRedisClient } = await import("../src/redis.ts");
@@ -104,6 +105,7 @@ before(async () => {
     ticket,
     draft,
     submit: new SubmitTicket(ticket, queue),
+    queries: new TicketQueries(db),
   }).listen(0);
   await once(server, "listening");
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -344,7 +346,12 @@ describe("when Redis is unavailable", () => {
     const deadRedis = createRedisClient("redis://127.0.0.1:1", 3);
     const deadQueue = createQueue(deadRedis, QUEUE_NAME);
     deadQueue.on("error", () => {});
-    const app = createApp({ ticket, draft, submit: new SubmitTicket(ticket, deadQueue) });
+    const app = createApp({
+      ticket,
+      draft,
+      submit: new SubmitTicket(ticket, deadQueue),
+      queries: new TicketQueries(db),
+    });
     const deadServer = app.listen(0);
     await once(deadServer, "listening");
     t.after(async () => {

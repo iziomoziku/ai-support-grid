@@ -1,6 +1,7 @@
 import type { Draft } from "./draft-use-case.ts";
 import type { SubmitTicket } from "./submit-ticket-use-case.ts";
 import type { Ticket as TicketUseCase } from "./ticket-use-case.ts";
+import type { TicketQueries } from "./ticket-queries.ts";
 
 export interface CustomerRequest {
   email: string;
@@ -83,6 +84,11 @@ export type DraftService = Pick<
 >;
 
 export type SubmitTicketService = Pick<SubmitTicket, "execute">;
+
+export type TicketQueryService = Pick<
+  TicketQueries,
+  "listTickets" | "getTicketDetail"
+>;
 
 export type EventType =
   | "status_changed"

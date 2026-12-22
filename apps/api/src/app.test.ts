@@ -1,6 +1,9 @@
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createApp } from "./app.ts";
@@ -9,9 +12,11 @@ import type {
   DraftService,
   Result,
   SubmitTicketService,
+  TicketQueryService,
   TicketRecord,
   TicketService,
 } from "./types.ts";
+import type { TicketDetail, TicketSummary } from "./ticket-queries.ts";
 
 const validRequest: CustomerRequest = {
   email: "customer@example.com",
@@ -40,13 +45,19 @@ const ticketsReturning = (
   updateTicket: unused,
 });
 
+const unusedQueries: TicketQueryService = {
+  listTickets: unused,
+  getTicketDetail: unused,
+};
+
 // Starts the real app on a random free port with the given service fakes
 const start = async (
   submit: SubmitTicketService,
   ticket = ticketsReturning(),
   draft = unusedDrafts,
+  { queries = unusedQueries, webDir }: { queries?: TicketQueryService; webDir?: string } = {},
 ) => {
-  server = createApp({ ticket, draft, submit }).listen(0);
+  server = createApp({ ticket, draft, submit, queries }, { webDir }).listen(0);
   await once(server, "listening");
   const { port } = server.address() as AddressInfo;
   return `http://127.0.0.1:${port}`;
@@ -90,6 +101,129 @@ describe("GET /health", () => {
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { status: "ok" });
   });
+});
+
+describe("GET /", () => {
+  it("serves the web UI from the given folder", async (t) => {
+    const webDir = mkdtempSync(join(tmpdir(), "web-"));
+    t.after(() => rmSync(webDir, { recursive: true, force: true }));
+    writeFileSync(join(webDir, "index.html"), "<!doctype html><title>UI</title>");
+    const baseUrl = await start(recordingSubmit().submit, undefined, undefined, { webDir });
+
+    const page = await fetch(baseUrl);
+
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get("content-type") ?? "", /text\/html/);
+    assert.match(await page.text(), /<title>UI<\/title>/);
+  });
+});
+
+const queriesReturning = ({
+  list = { result: "found", data: [] },
+  detail = { result: "not_found" },
+}: {
+  list?: Result<TicketSummary[]>;
+  detail?: Result<TicketDetail>;
+}) => {
+  const detailCalls: string[] = [];
+  const queries: TicketQueryService = {
+    listTickets: async () => list,
+    getTicketDetail: async (ticketId) => {
+      detailCalls.push(ticketId);
+      return detail;
+    },
+  };
+  return { queries, detailCalls };
+};
+
+const startWithQueries = (queries: TicketQueryService) =>
+  start(recordingSubmit().submit, undefined, undefined, { queries });
+
+describe("GET /tickets", () => {
+  it("returns the tickets", async () => {
+    const summary = {
+      ticket_id: "3f1c8a52-7a55-4f0e-9b39-0a5b7c1d2e3f",
+      email: "customer@example.com",
+      subject: "Where is my order?",
+      preview: "I ordered a lamp",
+      status: "queued",
+      created_at: new Date("2026-12-20T10:00:00Z"),
+      updated_at: new Date("2026-12-20T10:00:01Z"),
+    } satisfies TicketSummary;
+    const { queries } = queriesReturning({ list: { result: "found", data: [summary] } });
+    const baseUrl = await startWithQueries(queries);
+
+    const res = await fetch(`${baseUrl}/tickets`);
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      tickets: [
+        {
+          ...summary,
+          created_at: "2026-12-20T10:00:00.000Z",
+          updated_at: "2026-12-20T10:00:01.000Z",
+        },
+      ],
+    });
+  });
+
+  it("returns 500 when the tickets cannot be read", async () => {
+    const { queries } = queriesReturning({ list: { result: "failed" } });
+    const baseUrl = await startWithQueries(queries);
+
+    const res = await fetch(`${baseUrl}/tickets`);
+
+    assert.equal(res.status, 500);
+  });
+});
+
+describe("GET /tickets/:ticketId", () => {
+  const ticketId = "3f1c8a52-7a55-4f0e-9b39-0a5b7c1d2e3f";
+
+  it("returns the ticket with its events and draft", async () => {
+    const detail = {
+      ticket: {
+        ticket_id: ticketId,
+        email: "customer@example.com",
+        subject: "Refund",
+        message: "Please refund my order",
+        status: "draft_ready",
+        created_at: new Date("2026-12-20T10:00:00Z"),
+        updated_at: new Date("2026-12-20T10:00:05Z"),
+      },
+      events: [],
+      draft: null,
+    } satisfies TicketDetail;
+    const { queries, detailCalls } = queriesReturning({
+      detail: { result: "found", data: detail },
+    });
+    const baseUrl = await startWithQueries(queries);
+
+    const res = await fetch(`${baseUrl}/tickets/${ticketId}`);
+
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ticket.ticket_id, ticketId);
+    assert.equal(body.ticket.status, "draft_ready");
+    assert.deepEqual(detailCalls, [ticketId]);
+  });
+
+  const failures: { name: string; result: Result<TicketDetail>; status: number }[] = [
+    { name: "an id that is not a uuid", result: { result: "invalid_ticket_id" }, status: 400 },
+    { name: "an unknown ticket", result: { result: "not_found" }, status: 404 },
+    { name: "a database error", result: { result: "failed" }, status: 500 },
+  ];
+
+  for (const { name, result, status } of failures) {
+    it(`returns ${status} for ${name}`, async () => {
+      const { queries } = queriesReturning({ detail: result });
+      const baseUrl = await startWithQueries(queries);
+
+      const res = await fetch(`${baseUrl}/tickets/${ticketId}`);
+
+      assert.equal(res.status, status);
+    });
+  }
 });
 
 describe("unknown routes", () => {
