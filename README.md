@@ -79,7 +79,7 @@ Environment variables (see `apps/api/.env.example`):
 | `BULLMQ_QUEUE_NAME`                                       | yes      | Queue the API adds jobs to and the worker reads from, e.g. `support-email`. Must match in both.     |
 | `WORKER_CONCURRENCY`                                      | worker   | How many jobs one worker process runs at the same time, e.g. `5`. Positive integer.                 |
 | `AI_SERVICE`                                              | worker   | Base URL of the AI service, e.g. `http://localhost:8000`                                            |
-| `AI_SERVICE_TIMEOUT_MS`                                   | worker   | How long the worker waits for the AI service, e.g. `60000`. Keep it above 2 × `GEMINI_TIMEOUT_MS`.  |
+| `AI_SERVICE_TIMEOUT_MS`                                   | worker   | How long the worker waits for the AI service, e.g. `60000`. Keep it above 3 × `GEMINI_TIMEOUT_MS`.  |
 | `PORT`                                                    | no       | HTTP port, default `3000`                                                                           |
 | `TEST_DB_NAME`                                            | no       | Database used by the persistence integration tests, default `<DB_NAME>_test`. Must end in `_test`. The queue tests always use `<DB_NAME>_queue_test`. |
 
@@ -306,7 +306,7 @@ RUN_LIVE_GEMINI=1 uv run pytest tests/test_live_gemini.py tests/test_live_retrie
 | `GEMINI_MODEL`           | yes      | Drafting model id, e.g. `gemini-3.7-flash`                                  |
 | `GEMINI_EMBEDDING_MODEL` | yes      | Embedding model id, `gemini-embedding-001` (see below)                      |
 | `DATABASE_URL`           | yes      | Postgres with pgvector, the same database as the API                        |
-| `GEMINI_TIMEOUT_MS`      | no       | Timeout per Gemini attempt, default `25000`                                 |
+| `GEMINI_TIMEOUT_MS`      | no       | Timeout per Gemini attempt, default `15000`                                 |
 
 The service refuses to start (`missing environment variable ...`) if a required one is missing, and fails at startup if Postgres is unreachable. The Postgres pool and Gemini client are created once in FastAPI's `lifespan` and the pool is closed at shutdown.
 
@@ -342,7 +342,9 @@ The worker owns retries; Gemini is called once per attempt.
 | Other 4xx (bad key, bad request, unknown model)     | `error`  |
 | Anything unexpected (logged with a traceback), including retrieval failures (embedding call, Postgres) | `retry`  |
 
-Error messages never include the customer's email or the model's output. The SDK still retries a timed-out call once, so one attempt can take up to about 2 × `GEMINI_TIMEOUT_MS`; keep the worker's `AI_SERVICE_TIMEOUT_MS` above that.
+Error messages never include the customer's email or the model's output.
+
+The Gemini client used for drafting never retries an error answer such as a 429 or a 503. The BullMQ job retries instead, with backoff, and each failed attempt is saved as a retry event. This matters because a client retry waits for as long as the answer's `Retry-After` header says, with no upper limit. The draft call still retries a timeout once, so one draft request can take up to about 3 × `GEMINI_TIMEOUT_MS` (embedding, draft, and the draft's retry). That is 45 s with the default 15 s; keep the worker's `AI_SERVICE_TIMEOUT_MS` above it. Ingestion (`src/ingest.py`) keeps the client's own retries, because no queue retries it.
 
 ## Ticket's journey
 

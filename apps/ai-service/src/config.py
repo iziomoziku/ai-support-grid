@@ -1,6 +1,7 @@
 import os
 from dotenv import load_dotenv
 from google import genai
+from google.genai import types
 from pydantic import BaseModel
 import re
 
@@ -11,7 +12,6 @@ class Config(BaseModel, arbitrary_types_allowed=True):
     DEFAULT_GEMINI_TIMEOUT_MS: str
     MODEL: str
     CONN: str
-    # GEMINI_CLIENT: genai.Client
     THRESHOLD: float
 
 
@@ -28,23 +28,29 @@ def require_env(name: str) -> str:
         raise RuntimeError(f"missing environment variable {name}")
     return value
 
-def create_gemini_client(api_key: str, timeout_ms: int) -> genai.Client:
-    return genai.Client(
-        api_key=api_key,
-        http_options={
-            "timeout": timeout_ms,
-            "retry_options": {"attempts": 2, "http_status_codes": [408, 429]},
-        },
+NO_STATUS_CODE = 599
+DRAFT_RETRY_OPTIONS = types.HttpRetryOptionsDict(attempts=1, http_status_codes=[NO_STATUS_CODE])
+INGEST_RETRY_OPTIONS = types.HttpRetryOptionsDict(attempts=2, http_status_codes=[408, 429])
+
+def create_gemini_client(
+    api_key: str,
+    timeout_ms: int,
+    retry_options: types.HttpRetryOptionsDict = DRAFT_RETRY_OPTIONS,
+    base_url: str | None = None,
+) -> genai.Client:
+    http_options = types.HttpOptionsDict(
+        timeout=timeout_ms, retry_options=retry_options, base_url=base_url
     )
+    return genai.Client(api_key=api_key, http_options=http_options)
 
 def gemini_timeout_ms() -> int:
-    raw = os.environ.get("GEMINI_TIMEOUT_MS", "25000").strip()
+    raw = os.environ.get("GEMINI_TIMEOUT_MS", "15000").strip()
     if not raw.isdigit() or int(raw) <= 0:
         raise RuntimeError("GEMINI_TIMEOUT_MS must be a positive integer")
     return int(raw)
 
 CONFIG: Config = Config(
-    DEFAULT_GEMINI_TIMEOUT_MS="25000",
+    DEFAULT_GEMINI_TIMEOUT_MS="15000",
     MODEL=require_env("GEMINI_EMBEDDING_MODEL"),
     CONN = require_env("DATABASE_URL"),
     THRESHOLD = 0.40

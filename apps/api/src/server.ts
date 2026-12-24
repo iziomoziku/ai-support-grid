@@ -41,6 +41,8 @@ const useCases = {
   queries: new TicketQueries(db),
 };
 
+const requeueStuckTickets = () => {};
+
 const webDir = join(import.meta.dirname, "../../web/dist");
 if (!existsSync(join(webDir, "index.html"))) {
   logger.warn("web UI not built: run `npm run build` in apps/web", { webDir });

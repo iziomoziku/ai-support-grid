@@ -25,11 +25,13 @@ The repository already exists and contains the initial service structure.
 
 The Node.js API foundation has been coded, but it must be verified before it is marked complete.
 
-**As of 2026-12-14:** Steps 1–8 are complete (Step 8 robustness items are under Deferred Hardening). Step 10 (Fake Email Submission UI) was completed on 2026-12-19. Step 12 (Observability) was completed on 2026-12-23. Step 13 is next.
+**As of 2026-12-14:** Steps 1–8 are complete (Step 8 robustness items are under Deferred Hardening). Step 10 (Fake Email Submission UI) was completed on 2026-12-19. Step 12 (Observability) was completed on 2026-12-23. The roadmap steps are finished; the Deferred Hardening tasks are next.
 
 **Scope decision (2026-12-19):** Step 9 (Multi-Agent Workflow) was removed from the project.
 
 **Scope decision (2026-12-22):** Step 11 (Human Review and Approval) was removed from the project. There is no approve or reject flow; drafts are stored and shown in the web UI, and are never sent.
+
+**Scope decision (2026-12-23):** Step 13 (Reliability, Security, and Load Testing) and Step 14 (Containerization, CI/CD, and Deployment) were removed from the project.
 
 Later steps keep their original numbers, so the roadmap goes 8, 10, 12, 13, 14.
 
@@ -693,73 +695,9 @@ A ticket can get stuck as `received` if adding it to the queue fails. The fix is
 
 ---
 
-## Step 13 — Reliability, Security, and Load Testing
-
-**Goal:** Verify that the system behaves correctly under failure and concurrent workloads.
-
-### Tasks
-
-- [ ] Test repeated submission of the same email.
-- [ ] Test worker crashes and job retries.
-- [ ] Test Python service outages.
-- [ ] Test LLM provider timeouts and rate limits.
-- [ ] Verify idempotent draft creation.
-- [ ] Add appropriate request size limits and rate limits.
-- [ ] Validate all external inputs.
-- [ ] Protect internal service endpoints.
-- [ ] Enforce authorization and tenant isolation if multi-tenancy is introduced.
-- [ ] Treat customer emails and retrieved documents as untrusted input.
-- [ ] Prevent agents from accessing unauthorized tools or data.
-- [ ] Create a synthetic email load generator.
-- [ ] Test increasing job volumes and worker concurrency.
-- [ ] Document measured throughput, latency, and failure rates.
-
-### Acceptance Criteria
-
-- [ ] Temporary failures do not cause uncontrolled retries.
-- [ ] Duplicate jobs do not cause duplicate side effects.
-- [ ] Sensitive data is protected.
-- [ ] Load tests produce reproducible results.
-- [ ] Bottlenecks can be identified.
-- [ ] Known limitations and recovery procedures are documented.
-
----
-
-## Step 14 — Containerization, CI/CD, and Deployment
-
-**Goal:** Run the complete application in a reproducible deployed environment.
-
-### Tasks
-
-- [ ] Create Dockerfiles for the API, worker, and Python service.
-- [ ] Containerize the UI.
-- [ ] Configure Docker Compose for local development.
-- [ ] Separate development and production configurations.
-- [ ] Configure production secrets securely.
-- [ ] Set up database migrations for deployment.
-- [ ] Configure health checks and graceful shutdown.
-- [ ] Add automated testing through GitHub Actions.
-- [ ] Build and validate Docker images in CI.
-- [ ] Deploy the application to an appropriate hosting platform.
-- [ ] Configure production database and Redis services.
-- [ ] Add backups and recovery procedures.
-- [ ] Verify the deployed workflow end to end.
-- [ ] Document deployment, troubleshooting, and rollback procedures.
-
-### Acceptance Criteria
-
-- [ ] The services build successfully.
-- [ ] Automated checks run before deployment.
-- [ ] The application can be deployed from a clean environment.
-- [ ] Production credentials are not committed.
-- [ ] Database migration and recovery procedures are documented.
-- [ ] A fake email submitted through the UI can pass through the deployed system and produce a draft.
-
----
-
 ## Deferred Hardening (do last)
 
-Robustness work postponed so the main roadmap keeps moving. Pick these up after Step 14.
+Robustness work postponed so the main roadmap keeps moving. The roadmap steps are finished, so these are next.
 
 ### Stuck tickets (Step 10)
 
@@ -773,6 +711,11 @@ Robustness work postponed so the main roadmap keeps moving. Pick these up after 
 - [ ] Delete rows for `.md` files that were removed from `knowledge_base/`.
 - [ ] Chunker: keep line breaks between bullets, skip empty sections, reject text before the first `## ` heading.
 - [ ] Parser: allow `---` inside a frontmatter value.
+
+### Gemini retries and timeouts (found 2026-12-23)
+
+- [x] Stop the Gemini client from waiting out `Retry-After`. (2026-12-24: `DRAFT_RETRY_OPTIONS` in `config.py`; checked by `tests/test_gemini_timing.py` against a local fake Gemini.) `create_gemini_client` in `apps/ai-service/src/config.py` retries 408 and 429, and the retry sleeps for whatever the answer's `Retry-After` header says, with no upper limit (a free-tier 429 once asked for 60321 s). The worker gives up after `AI_SERVICE_TIMEOUT_MS` and sends the next attempt while Python is still waiting on the old one. Let the BullMQ job own the retries instead. Measured on google-genai: `attempts=1` turns off the embedding call's retries; the draft call (`interactions`) still retries once and only for the codes in `http_status_codes`; an empty list means the defaults (429 and 5xx), so a code Gemini never sends, such as 599, is the only way to turn status retries off. Keep the current retries for `src/ingest.py`, which has no queue behind it.
+- [x] Make the timeouts fit. (2026-12-24: `GEMINI_TIMEOUT_MS` default lowered to 15 s, so the worst case is 45 s, inside the worker's 60 s; README updated.) A timeout is still retried once by the draft call, so one draft request can take about 3 × `GEMINI_TIMEOUT_MS` (embedding, draft, draft retry). That is 75 s with the default 25 s, which is longer than the worker's 60 s `AI_SERVICE_TIMEOUT_MS`. Lower the Gemini timeout (for example to 15 s) or raise the worker's, and fix the README, which says 2 ×.
 
 ### KB retrieval (Step 8)
 

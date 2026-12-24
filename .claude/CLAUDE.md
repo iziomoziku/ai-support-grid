@@ -7,8 +7,8 @@
 
 ## Review focus
 
-- This is a learning project that mimics production architecture; it is not production code.
-- Goal: learn production architecture: pipelines, queues, workers, distribution, persistence, retries, failure handling, AI orchestration.
+- This is a project that mimics production architecture; it is not production code.
+- Goal: implement production architecture: pipelines, queues, workers, distribution, persistence, retries, failure handling, AI orchestration.
 - When reviewing, only flag bugs that affect that architecture, data correctness across services, or the quality of AI responses.
 - Skip input-format edge cases, text-formatting nits and defensive validation that don't change how the system behaves. If unsure whether something matters, mention it in one line and move on.
 - Robustness/hardening tasks (error classification, retries, cleanup of edge cases) are deferred: add them to "Deferred Hardening (do last)" in project.md instead of asking the user to do them now.

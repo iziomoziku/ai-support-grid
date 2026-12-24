@@ -6,7 +6,7 @@ from psycopg_pool import ConnectionPool
 from pathlib import Path
 from google.genai.types import ContentEmbedding
 from embeddings import GeminiEmbedder
-from config import require_env, create_gemini_client
+from config import INGEST_RETRY_OPTIONS, require_env, create_gemini_client
 from kb_repository import is_up_to_date, save_document
 import os
 from dotenv import load_dotenv
@@ -65,7 +65,9 @@ if __name__ == "__main__":
     
     path = Path(__file__).resolve().parent.parent / "knowledge_base"
     model = require_env("GEMINI_EMBEDDING_MODEL")
-    client = create_gemini_client(require_env("GEMINI_API_KEY"), gemini_timeout_ms())
+    client = create_gemini_client(
+        require_env("GEMINI_API_KEY"), gemini_timeout_ms(), INGEST_RETRY_OPTIONS
+    )
     
     with create_postgress_pool(CONFIG.CONN) as db_pool:
         db_pool.open(wait=True)
