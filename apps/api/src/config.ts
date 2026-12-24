@@ -1,3 +1,5 @@
+import { logger } from "./logger.ts";
+
 export const requireEnv = (name: string) => {
   const value = process.env[name];
   if (!value) {
@@ -13,7 +15,7 @@ export const errorCode = (error: unknown) => {
 
 export const checkDependency = (name: string, ready: Promise<void>) =>
   ready.catch((error) => {
-    console.error(`startup failed: ${name} unreachable`, {
+    logger.error(`startup failed: ${name} unreachable`, {
       code: errorCode(error),
     });
     throw error;

@@ -1,5 +1,6 @@
 import { Pool } from "pg";
 import { errorCode, requireEnv } from "./config.ts";
+import { logger } from "./logger.ts";
 
 export class Database {
   private pool: Pool;
@@ -13,13 +14,13 @@ export class Database {
       port: Number(requireEnv("DB_PORT")),
     });
     this.pool.on("error", (error) =>
-      console.error("postgres idle client error", { code: errorCode(error) }),
+      logger.error("postgres idle client error", { code: errorCode(error) }),
     );
   }
 
   async ping() {
     await this.pool.query("select 1");
-    console.log("database up");
+    logger.info("database up");
   }
 
   async save(query: string, values: any[]) {

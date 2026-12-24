@@ -2,6 +2,7 @@ import { validate } from "uuid";
 import { errorCode } from "./config.ts";
 import type { Database } from "./db.ts";
 import type { Result, TicketStatus } from "./types.ts";
+import { logger } from "./logger.ts";
 
 // Read-only views of tickets for the web UI. Writes stay in ticket-use-case.ts.
 
@@ -79,7 +80,7 @@ export class TicketQueries {
       const { rows } = await this.db.get(query, [limit, PREVIEW_LENGTH]);
       return { result: "found", data: rows };
     } catch (error) {
-      console.error("error listing tickets", { code: errorCode(error) });
+      logger.error("error listing tickets", { code: errorCode(error) });
       return { result: "failed" };
     }
   }
@@ -126,7 +127,10 @@ export class TicketQueries {
         },
       };
     } catch (error) {
-      console.error("error getting ticket detail", { code: errorCode(error) });
+      logger.error("error getting ticket detail", {
+        ticketId,
+        code: errorCode(error),
+      });
       return { result: "failed" };
     }
   }

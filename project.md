@@ -25,7 +25,7 @@ The repository already exists and contains the initial service structure.
 
 The Node.js API foundation has been coded, but it must be verified before it is marked complete.
 
-**As of 2026-12-14:** Steps 1–8 are complete (Step 7 defers usage and latency recording to Step 12; Step 8 robustness items are under Deferred Hardening). Step 10 (Fake Email Submission UI) was completed on 2026-12-19. Step 12 (Observability and AI Evaluations) is next.
+**As of 2026-12-14:** Steps 1–8 are complete (Step 8 robustness items are under Deferred Hardening). Step 10 (Fake Email Submission UI) was completed on 2026-12-19. Step 12 (Observability) was completed on 2026-12-23. Step 13 is next.
 
 **Scope decision (2026-12-19):** Step 9 (Multi-Agent Workflow) was removed from the project.
 
@@ -539,7 +539,7 @@ Do not move forward until the existing API foundation has been verified.
 - [x] Require the model to distinguish supported facts from missing information.
 - [x] Handle API timeouts, rate limits, and provider errors.
 - [x] Implement bounded retries for transient failures.
-- [ ] Record model usage and processing latency where available. **Deferred to Step 12 (observability)** by decision on 2026-11-03. Not required by the acceptance criteria.
+- [ ] Record model usage and processing latency where available. Deferred to Step 12 on 2026-11-03, then dropped from the project on 2026-12-22. Not required by the acceptance criteria.
 - [x] Avoid logging API keys or unnecessary customer data.
 - [x] Create tests for valid output, malformed output, and provider failures.
 
@@ -590,7 +590,7 @@ Do not move forward until the existing API foundation has been verified.
 
 **Limitations**
 
-- Usage (tokens) and latency are not recorded; deferred to Step 12.
+- Usage (tokens) and latency are not recorded; dropped from the project on 2026-12-22.
 - `client.interactions` errors are imported from a private SDK path (`google.genai._interactions.core.error`); re-check after SDK upgrades.
 - The SDK can't fully disable its own retries: `attempts=0` becomes 1, and it obeys `Retry-After` without a limit. Only 408 is retried by status, which avoids sleeping through a 429's `Retry-After` (seen at 16+ hours on the free tier). Timeouts and connection errors still get one SDK retry, so one attempt can take up to about 2 × `GEMINI_TIMEOUT_MS`; `AI_SERVICE_TIMEOUT_MS` (60s) is set above that.
 - Retries are bounded by BullMQ (5 attempts). A daily-quota 429 is retried 5 times over about 15s and then fails the ticket.
@@ -666,33 +666,30 @@ A ticket can get stuck as `received` if adding it to the queue fails. The fix is
 
 ---
 
-## Step 12 — Add Observability and AI Evaluations
+## Step 12 — Add Observability ✅ COMPLETE (2026-12-23)
 
-**Goal:** Measure system reliability, performance, and AI quality.
+**Goal:** Let an engineer follow a ticket through the system and see where it failed.
+
+**Scope decision (2026-12-22):** Smaller version. Metrics, model usage and cost, distributed tracing, and AI evaluations were removed (former mini steps 12.5–12.10). Step 12 is complete once 12.4 is done.
 
 ### Tasks
 
-- [ ] Implement structured application logging.
-- [ ] Add a correlation ID or trace ID to each ticket workflow.
-- [ ] Record important workflow transitions and failures.
-- [ ] Measure queue wait time and job-processing latency.
-- [ ] Track retries, failures, and permanently failed jobs.
-- [ ] Record model usage and estimated costs where available.
-- [ ] Add distributed tracing where practical.
-- [ ] Create a dataset of representative fictional support emails.
-- [ ] Evaluate retrieval relevance.
-- [ ] Evaluate whether drafts are supported by company policies.
-- [ ] Measure whether missing information is flagged correctly.
-- [ ] Run regression evaluations when prompts, models, or retrieval logic change.
+- [x] Implement structured application logging. (2026-12-22: 12.1, 12.2)
+- [x] Add a correlation ID or trace ID to each ticket workflow. (2026-12-22: 12.3, the ticket ID)
+- [x] Record important workflow transitions and failures, including each failed retry. (2026-12-23: 12.4)
 
 ### Acceptance Criteria
 
-- [ ] An engineer can trace a ticket through the system.
-- [ ] Failed workflow stages can be identified.
-- [ ] Queue and latency metrics can be collected.
-- [ ] AI quality can be measured against a repeatable dataset.
-- [ ] Regression tests identify meaningful quality changes.
-- [ ] Logs do not unnecessarily expose sensitive customer data.
+- [x] An engineer can trace a ticket through the system.
+- [x] Failed workflow stages can be identified.
+- [x] Logs do not unnecessarily expose sensitive customer data.
+
+### Mini steps
+
+- [x] **12.1 Structured logs in the API and worker.** (2026-12-22: pino, in `apps/api/src/logger.ts`.) Replace `console.*` with one small logger that writes one JSON object per line: time, level, service name, message, and extra fields. Done when every log line from the API and worker is JSON, and none contains customer text.
+- [x] **12.2 Structured logs in the AI service.** (2026-12-22: `apps/ai-service/src/log_config.py`; uvicorn and httpx lines use it too.) Make Python's `logging` write the same JSON shape. Done when logs from all three processes have the same fields.
+- [x] **12.3 Use the ticket ID as the trace ID.** (2026-12-22: checked with a real email; one ticket ID shows 10 lines across all three services.) Add `ticketId` to every log line about a ticket, in all three services. Done when searching the logs for one ticket ID shows its whole trip.
+- [x] **12.4 Record retries as ticket events.** (2026-12-23: a `retry_job` event per failed attempt; checked by the retry test in `apps/api/test/queue.test.ts`.) Today only the final failure is saved to `ticket_events`; earlier failed attempts only reach the console. Save an event for each failed attempt, with the attempt number and error. Done when a ticket that failed twice and then succeeded shows both failures in `ticket_events`.
 
 ---
 

@@ -7,10 +7,12 @@ import {
   type CustomerRequest,
   type Result,
   type ResultType,
+  type TicketEventRecord,
   type TicketRecord,
   type TicketStatus,
 } from "./types.ts";
 import { PgError } from "./draft-use-case.ts";
+import { logger } from "./logger.ts";
 
 interface CanUpdateResult {
   canUpdate: boolean;
@@ -42,7 +44,7 @@ export class Ticket {
       if (code === PgError.UNIQUE_VIOLATION) {
         return { result: "duplicate" };
       }
-      console.error("error adding ticket to db", { code });
+      logger.error("error adding ticket to db", { ticketId, code });
       return { result: "failed" };
     }
   }
@@ -57,7 +59,10 @@ export class Ticket {
       }
       return { result: "found", data: ticket };
     } catch (error) {
-      console.error("error getting ticket from db", { code: errorCode(error) });
+      logger.error("error getting ticket from db", {
+        ticketId,
+        code: errorCode(error),
+      });
       return { result: "failed" };
     }
   }
@@ -109,9 +114,16 @@ export class Ticket {
           message: `ticket is no longer ${check.currentStatus}`,
         };
       }
+      logger.info("ticket status changed", {
+        ticketId,
+        from: check.currentStatus,
+        to: status,
+      });
       return { result: "updated" };
     } catch (error) {
-      console.error("error updating ticket from db", {
+      logger.error("error updating ticket from db", {
+        ticketId,
+        to: status,
         code: errorCode(error),
       });
       return { result: "failed" };
@@ -146,6 +158,40 @@ export class Ticket {
         result: "invalid_status",
         message: `${status} status can only transition to ${Allowed_Transitions[currentStatus].join(", ")}`,
       };
+    }
+  }
+
+  async saveTicketEvent(event: TicketEventRecord): Promise<Result<never>> {
+    const { ticket_id, event_type, from_status, to_status, details } = event;
+    if (!validate(ticket_id) || !ticket_id) {
+      return {
+        result: "invalid_ticket_id",
+      };
+    }
+
+    const query = `
+    
+        insert into ticket_events (ticket_id, event_type, from_status, to_status, details)
+        values ($1, $2, $3, $4, $5)
+
+    `;
+
+    try {
+      await this.db.save(query, [
+        ticket_id,
+        event_type,
+        from_status,
+        to_status,
+        details,
+      ]);
+      return { result: "created" };
+    } catch (error) {
+      logger.error("error adding ticket event to db - error", {
+        ticket_id,
+        event_type,
+        error: error,
+      });
+      return { result: "failed" };
     }
   }
 

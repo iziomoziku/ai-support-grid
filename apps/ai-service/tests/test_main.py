@@ -1,3 +1,6 @@
+import json
+import logging
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -5,6 +8,7 @@ import main
 from main import app, get_draft_use_case
 from retriever import Retriever
 from fakes import fake_use_case, interaction, model_json, retrieved_chunk
+from log_config import JsonFormatter
 
 # Not used as a context manager, so the lifespan (Postgres pool + Gemini client) never runs;
 # every endpoint test gets its use case from dependency_overrides instead.
@@ -52,6 +56,20 @@ def test_returns_the_generated_draft_for_a_valid_ticket(fake_gemini):
     [call] = fake_gemini.interactions.calls
     assert "Subject: Refund" in call["input"]
     assert "Please refund order 1234" in call["input"]
+
+
+def test_logs_the_request_with_its_ticket_id_and_no_customer_text(caplog):
+    with caplog.at_level(logging.INFO):
+        client.post("/ai-service", json=TICKET)
+
+    [record] = [r for r in caplog.records if r.getMessage() == "draft request finished"]
+    entry = json.loads(JsonFormatter("ai-service").format(record))
+    assert entry["ticketId"] == TICKET["ticketId"]
+    assert entry["result"] == "success"
+    assert entry["sources"] == 1
+    assert isinstance(entry["durationMs"], int)
+    assert "refund order" not in json.dumps(entry)
+    assert "Your refund" not in json.dumps(entry)
 
 
 def test_returns_200_with_a_retry_result_when_gemini_fails():

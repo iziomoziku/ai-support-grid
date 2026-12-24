@@ -1,4 +1,4 @@
-import { UnrecoverableError, type Job } from "bullmq";
+import { tryCatch, UnrecoverableError, type Job } from "bullmq";
 import { validate } from "uuid";
 import type { TicketJobData } from "./queue.ts";
 import {
@@ -9,6 +9,7 @@ import {
   type TicketService,
 } from "./types.ts";
 import axios from "axios";
+import { logger, withLogContext } from "./logger.ts";
 
 type AIResultType = "error" | "success" | "retry";
 
@@ -160,17 +161,22 @@ export const createTicketProcessor = ({
   generateDraft: GenerateDraft;
   aiServicePath: string;
 }) => {
-  return async (job: Job<TicketJobData>) => {
+  const run = async (job: Job<TicketJobData>) => {
     const { ticketId } = job.data;
     if (!validate(ticketId)) {
       throw new UnrecoverableError(`Invalid ticket id: ${ticketId}`);
     }
+    const startedAt = Date.now();
 
     const found = await ticket.getTicket(ticketId);
     ensure(found.result, ["found"], ticketId);
     const current = found.data as TicketRecord;
+    logger.info("job started", { status: current.status });
 
-    if (current.status === TICKET_STATUSES_VALUES.draft_ready) return;
+    if (current.status === TICKET_STATUSES_VALUES.draft_ready) {
+      logger.info("ticket already has a draft, nothing to do");
+      return;
+    }
 
     if (
       current.status === TICKET_STATUSES_VALUES.received ||
@@ -197,7 +203,10 @@ export const createTicketProcessor = ({
         : { result: "not_found" as const };
     ensure(existing.result, ["found", "not_found"], ticketId);
 
-    if (existing.result === "not_found") {
+    if (existing.result === "found") {
+      logger.info("reusing the draft saved by an earlier attempt");
+    } else {
+      const aiStartedAt = Date.now();
       const generated = await generateDraft(current, aiServicePath);
 
       const saved = await draft.saveDraft(
@@ -208,6 +217,11 @@ export const createTicketProcessor = ({
         generated.sources,
       );
       ensure(saved.result, ["created", "duplicate"], ticketId);
+      logger.info("draft saved", {
+        aiServiceMs: Date.now() - aiStartedAt,
+        sources: generated.sources.length,
+        missingInformation: generated.missingInformation.length,
+      });
     }
 
     const ready = await ticket.updateTicket(
@@ -215,7 +229,15 @@ export const createTicketProcessor = ({
       ticketId,
     );
     ensure(ready.result, ["updated"], ticketId);
+    logger.info("job completed", { durationMs: Date.now() - startedAt });
   };
+
+  // Every line logged while the job runs carries its ticketId and attempt number
+  return (job: Job<TicketJobData>) =>
+    withLogContext(
+      { ticketId: job.data.ticketId, attempt: job.attemptsMade + 1 },
+      () => run(job),
+    );
 };
 
 export const isFinalFailure = (job: Job, error: Error) =>
@@ -224,38 +246,48 @@ export const isFinalFailure = (job: Job, error: Error) =>
   job.attemptsMade >= (job.opts.attempts ?? 1);
 
 export const createFailureHandler = (
-  ticket: Pick<TicketService, "updateTicket">,
+  ticket: Pick<TicketService, "updateTicket" | "saveTicketEvent">,
 ) => {
   return async (job: Job<TicketJobData> | undefined, error: Error) => {
     if (!job) {
       return;
     }
     const attempt = job.attemptsMade;
+    const { ticketId } = job.data;
 
-    if (!isFinalFailure(job, error)) {
-      console.warn("job attempt failed, will retry", {
-        jobId: job.id,
-        attempt,
-        message: error.message,
+    await withLogContext({ ticketId, attempt }, async () => {
+      if (!isFinalFailure(job, error)) {
+        logger.warn("job attempt failed, will retry", {
+          errorName: error.name,
+          errorMessage: error.message,
+        });
+
+        await ticket.saveTicketEvent({
+          ticket_id: ticketId,
+          event_type: "retry_job",
+          from_status: null,
+          to_status: null,
+          details: {
+            attempt: attempt,
+            errorName: error.name,
+            errorMessage: error.message,
+          },
+        });
+        return;
+      }
+
+      logger.error("job failed permanently", {
+        errorName: error.name,
+        errorMessage: error.message,
       });
-      return;
-    }
-
-    console.error("job failed permanently", {
-      jobId: job.id,
-      attempt,
-      message: error.message,
+      const result = await ticket.updateTicket(
+        TICKET_STATUSES_VALUES.failed,
+        ticketId,
+        { attempt, errorName: error.name, errorMessage: error.message },
+      );
+      if (result.result !== "updated") {
+        logger.error("could not mark ticket failed", { result: result.result });
+      }
     });
-    const result = await ticket.updateTicket(
-      TICKET_STATUSES_VALUES.failed,
-      job.data.ticketId,
-      { attempt, errorName: error.name, errorMessage: error.message },
-    );
-    if (result.result !== "updated") {
-      console.error("could not mark ticket failed", {
-        ticketId: job.data.ticketId,
-        result: result.result,
-      });
-    }
   };
 };

@@ -17,6 +17,7 @@ import type {
   TicketService,
 } from "./types.ts";
 import type { TicketDetail, TicketSummary } from "./ticket-queries.ts";
+import { captureLogs } from "./log-capture.ts";
 
 const validRequest: CustomerRequest = {
   email: "customer@example.com",
@@ -43,6 +44,7 @@ const ticketsReturning = (
   saveTicket: unused,
   getTicket: async () => get,
   updateTicket: unused,
+  saveTicketEvent: unused,
 });
 
 const unusedQueries: TicketQueryService = {
@@ -414,7 +416,7 @@ describe("POST /tickets", () => {
   });
 
   it("returns a generic 500 without internal details when saving throws", async (t) => {
-    t.mock.method(console, "error", () => {});
+    captureLogs(t);
     const baseUrl = await start({
       execute: async () => {
         throw new Error("connect ECONNREFUSED 10.0.0.5:5432");

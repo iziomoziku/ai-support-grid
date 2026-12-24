@@ -52,6 +52,14 @@ export interface TicketRecord {
   updated_at: Date;
 }
 
+export interface TicketEventRecord {
+  ticket_id: string;
+  event_type: string;
+  from_status: string | null;
+  to_status: string | null;
+  details: Record<string, unknown>;
+}
+
 export type ResultType =
   | "updated"
   | "not_found"
@@ -75,7 +83,7 @@ export interface Result<T> {
 
 export type TicketService = Pick<
   TicketUseCase,
-  "saveTicket" | "getTicket" | "updateTicket"
+  "saveTicket" | "getTicket" | "updateTicket" | "saveTicketEvent"
 >;
 
 export type DraftService = Pick<

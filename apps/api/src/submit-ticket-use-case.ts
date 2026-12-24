@@ -6,6 +6,7 @@ import {
   type Result,
   type TicketService,
 } from "./types.ts";
+import { logger } from "./logger.ts";
 
 export class SubmitTicket {
   private ticket: TicketService;
@@ -29,7 +30,7 @@ export class SubmitTicket {
       ticketId,
     );
     if (queued.result !== "updated") {
-      console.error("error marking ticket queued", {
+      logger.error("error marking ticket queued", {
         ticketId,
         result: queued.result,
       });
@@ -46,14 +47,14 @@ export class SubmitTicket {
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.error("error adding to queue", { ticketId, message });
+      logger.error("error adding to queue", { ticketId, message });
       const reverted = await this.ticket.updateTicket(
         TICKET_STATUSES_VALUES.received,
         ticketId,
         { reason: "enqueue_failed", errorMessage: message },
       );
       if (reverted.result !== "updated") {
-        console.error("error reverting ticket to received", {
+        logger.error("error reverting ticket to received", {
           ticketId,
           result: reverted.result,
         });
@@ -61,6 +62,7 @@ export class SubmitTicket {
       return { result: "queue_error", data: { ticketId } };
     }
 
+    logger.info("ticket queued", { ticketId });
     return { result: "created", data: { ticketId } };
   }
 }

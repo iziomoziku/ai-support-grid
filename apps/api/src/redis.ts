@@ -1,5 +1,6 @@
 import { Redis } from "ioredis";
 import { errorCode } from "./config.ts";
+import { logger } from "./logger.ts";
 
 export const MAX_STARTUP_ATTEMPTS = 5;
 const MAX_RETRY_DELAY_MS = 2000;
@@ -24,13 +25,13 @@ export const createRedisClient = (
 
   client.on("ready", () => {
     hasConnected = true;
-    console.log("redis ready");
+    logger.info("redis ready");
   });
   client.on("error", (error) =>
-    console.error("redis error", { code: errorCode(error) }),
+    logger.error("redis error", { code: errorCode(error) }),
   );
   client.on("reconnecting", (delay: number) =>
-    console.log(`redis reconnecting in ${delay}ms`),
+    logger.warn("redis reconnecting", { delayMs: delay }),
   );
 
   return client;

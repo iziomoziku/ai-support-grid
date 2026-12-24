@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { SubmitTicket } from "./submit-ticket-use-case.ts";
 import type { CustomerRequest, Result, TicketService } from "./types.ts";
+import { captureLogs } from "./log-capture.ts";
 
 const request: CustomerRequest = {
   email: "customer@example.com",
@@ -37,6 +38,7 @@ const setup = ({
       calls.push(["update", status, ticketId, details]);
       return update(status);
     },
+    saveTicketEvent: unused,
   };
   const queue = {
     add: async (name: string, data: unknown, opts: unknown) => {
@@ -73,7 +75,7 @@ describe("SubmitTicket.submit", () => {
   }
 
   it("fails without queueing when the ticket cannot be marked queued", async (t) => {
-    t.mock.method(console, "error", () => {});
+    captureLogs(t);
     const { calls, submit } = setup({ update: () => ({ result: "failed" }) });
 
     const result = await submit.execute(request);
@@ -83,7 +85,7 @@ describe("SubmitTicket.submit", () => {
   });
 
   it("puts the ticket back to received with the reason when the job cannot be added", async (t) => {
-    const logError = t.mock.method(console, "error", () => {});
+    const logs = captureLogs(t);
     const { calls, submit } = setup({
       add: async () => {
         throw new Error("Connection is closed.");
@@ -99,7 +101,7 @@ describe("SubmitTicket.submit", () => {
       TICKET_ID,
       { reason: "enqueue_failed", errorMessage: "Connection is closed." },
     ]);
-    const logged = JSON.stringify(logError.mock.calls.map((call) => call.arguments));
+    const logged = JSON.stringify(logs);
     assert.doesNotMatch(logged, /customer@example\.com|refund order/);
   });
 });

@@ -113,6 +113,18 @@ Ticket statuses (enforced by a `CHECK` constraint): `received → queued → pro
 - `Ctrl+C` / `SIGTERM` closes the HTTP server, Redis client and database pool before exiting.
 - Logs contain error codes only, never error details, because those can include customer data.
 
+### Logs
+
+The API, the worker and the AI service all write one JSON object per line to stdout, with the same fields: `level`, `time`, `service` (`api`, `worker` or `ai-service`), `message`, then extra fields. The Node side uses pino (`src/logger.ts`); the AI service uses Python's `logging` with a JSON formatter (`src/log_config.py`). Set `LOG_LEVEL` (`debug`, `info`, `warn`, `error`) to change how much the Node processes write; the test scripts use `warn`.
+
+Every line about a ticket carries its `ticketId`, so one search follows a ticket through all three services:
+
+```bash
+grep '"ticketId":"<uuid>"' api.log worker.log ai-service.log
+```
+
+The worker tags every line of a job with `ticketId` and `attempt`, and the AI service tags every line of a request with `ticketId`, so code deeper down does not need to pass them along.
+
 ### Commands
 
 Run these from `apps/api`:

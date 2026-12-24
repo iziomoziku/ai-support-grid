@@ -6,7 +6,10 @@ from dotenv import load_dotenv
 from db import PostgresDB
 from psycopg_pool import ConnectionPool
 import psycopg
+import logging
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 def require_env(name: str) -> str:
     value = os.environ.get(name, "").strip()
@@ -57,7 +60,7 @@ def is_up_to_date(db: PostgresDB, doc: Document, model: str) -> bool:
         return stored_content_hash == doc.hash and stored_model == model
             
     except Exception as e:
-        print(f"error with postgres: {e}")
+        logger.error("postgres error", extra={"errorType": type(e).__name__, "code": getattr(e, "sqlstate", None)})
         raise e
 
     
@@ -131,7 +134,7 @@ def save_document(db: PostgresDB, doc: Document, chunks: list[Chunk], embeddings
         db.insert(query, params)
                         
     except Exception as e:
-        print(f"error with postgres: {e}")
+        logger.error("postgres error", extra={"errorType": type(e).__name__, "code": getattr(e, "sqlstate", None)})
         raise e
     
     
@@ -173,7 +176,7 @@ def search_chunks(query_vector: list[float], limit: int, db: PostgresDB, tenant_
         return retreivedChunks
                         
     except Exception as e:
-        print(f"error with postgres: {e}")
+        logger.error("postgres error", extra={"errorType": type(e).__name__, "code": getattr(e, "sqlstate", None)})
         raise e
     
 

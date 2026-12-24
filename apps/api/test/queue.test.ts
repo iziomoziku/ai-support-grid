@@ -10,6 +10,7 @@ import type { GenerateDraft } from "../src/process-ticket.ts";
 import type { TicketJobData } from "../src/queue.ts";
 import type { CustomerRequest, TicketService } from "../src/types.ts";
 import { createTestDatabase } from "./setup-db.ts";
+import { captureLogs } from "../src/log-capture.ts";
 
 // Runs the whole queue lifecycle against real Redis and Postgres:
 // API → SubmitTicket → BullMQ → worker → Postgres.
@@ -72,6 +73,7 @@ const workerTicket: TicketService = {
     }
     return ticket.updateTicket(status, ticketId, details);
   },
+  saveTicketEvent: ticket.saveTicketEvent.bind(ticket),
 };
 
 const worker = new Worker<TicketJobData>(
@@ -235,10 +237,21 @@ describe("queue lifecycle", () => {
     assert.equal(done.attemptsMade, 3);
     assert.equal(await ticketStatus(body.ticketId), "draft_ready");
     assert.equal((await draftsFor(body.ticketId)).length, 1);
-    // Failed attempts in between do not mark the ticket failed
+    // Failed attempts in between do not mark the ticket failed; each one
+    // adds a retry event, which has no status change
     assert.deepEqual(
       (await transitions(body.ticketId)).map((e) => e.to_status),
-      ["queued", "processing", "draft_ready"],
+      ["queued", "processing", null, null, "draft_ready"],
+    );
+    // Both failed attempts are recorded, in order, with their error
+    const retries = (await transitions(body.ticketId)).filter((e) => e.to_status === null);
+    assert.deepEqual(
+      retries.map((e) => e.details),
+      [1, 2].map((attempt) => ({
+        attempt,
+        errorName: "Error",
+        errorMessage: "AI service unavailable",
+      })),
     );
   });
 
@@ -340,8 +353,7 @@ describe("queue lifecycle", () => {
 
 describe("when Redis is unavailable", () => {
   it("returns 500 quickly and puts the ticket back to received with the reason", async (t) => {
-    t.mock.method(console, "error", () => {});
-    t.mock.method(console, "log", () => {});
+    captureLogs(t);
     // Nothing listens on port 1, so every Redis command fails
     const deadRedis = createRedisClient("redis://127.0.0.1:1", 3);
     const deadQueue = createQueue(deadRedis, QUEUE_NAME);

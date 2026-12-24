@@ -1,4 +1,5 @@
 import { Worker } from "bullmq";
+import { logger, setLogService } from "./logger.ts";
 import { checkDependency, requireEnv, requirePositiveInt } from "./config.ts";
 import { db } from "./db.ts";
 import { Draft } from "./draft-use-case.ts";
@@ -10,6 +11,8 @@ import {
 import type { TicketJobData } from "./queue.ts";
 import { createRedisClient, waitForRedis } from "./redis.ts";
 import { Ticket } from "./ticket-use-case.ts";
+
+setLogService("worker");
 
 const queueName = requireEnv("BULLMQ_QUEUE_NAME");
 const concurrency = requirePositiveInt("WORKER_CONCURRENCY");
@@ -40,15 +43,15 @@ const worker = new Worker<TicketJobData>(
 );
 
 worker.on("ready", () =>
-  console.log(`worker ready on queue ${queueName}, concurrency ${concurrency}`),
+  logger.info("worker ready", { queue: queueName, concurrency }),
 );
 worker.on("failed", createFailureHandler(ticket));
 worker.on("error", (error) =>
-  console.error("worker error", { message: error.message }),
+  logger.error("worker error", { errorMessage: error.message }),
 );
 
 const shutdown = async (signal: string) => {
-  console.log(`${signal} received, shutting down`);
+  logger.info("shutting down", { signal });
   await worker.close();
   await Promise.allSettled([redis.quit(), db.close()]);
   process.exit(0);

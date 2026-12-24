@@ -13,6 +13,7 @@ import type {
   TicketQueryService,
   TicketService,
 } from "./types.ts";
+import { logger } from "./logger.ts";
 
 export const createApp = (
   useCase: {
@@ -73,7 +74,7 @@ export const createApp = (
       });
     }
 
-    console.error(err);
+    logger.error("unhandled request error", { error: err });
     res.status(500).json({
       error: "Internal Server Error",
       message: "something went wrong",

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { QueryResult } from "pg";
 import { Ticket } from "./ticket-use-case.ts";
 import type { CustomerRequest } from "./types.ts";
+import { captureLogs, entriesAt } from "./log-capture.ts";
 
 const request: CustomerRequest = {
   email: "customer@example.com",
@@ -54,7 +55,7 @@ describe("Ticket.saveTicket", () => {
   });
 
   it("reports a duplicate when the provider_message_id already exists", async (t) => {
-    const logError = t.mock.method(console, "error", () => {});
+    const logs = captureLogs(t);
     const ticket = new Ticket({
       save: async () => {
         throw dbError("23505");
@@ -66,11 +67,11 @@ describe("Ticket.saveTicket", () => {
     const result = await ticket.saveTicket(request);
 
     assert.deepEqual(result, { result: "duplicate" });
-    assert.equal(logError.mock.callCount(), 0);
+    assert.equal(entriesAt(logs, "error").length, 0);
   });
 
   it("reports failure and logs only the error code when the insert fails", async (t) => {
-    const logError = t.mock.method(console, "error", () => {});
+    const logs = captureLogs(t);
     const ticket = new Ticket({
       save: async () => {
         throw dbError("57P01");
@@ -82,8 +83,8 @@ describe("Ticket.saveTicket", () => {
     const result = await ticket.saveTicket(request);
 
     assert.deepEqual(result, { result: "failed" });
-    assert.equal(logError.mock.callCount(), 1);
-    const logged = JSON.stringify(logError.mock.calls[0]?.arguments);
+    assert.equal(entriesAt(logs, "error").length, 1);
+    const logged = JSON.stringify(entriesAt(logs, "error")[0]);
     assert.match(logged, /57P01/);
     assert.doesNotMatch(logged, /customer@example\.com|refund order/);
   });
@@ -122,7 +123,7 @@ describe("Ticket.getTicket", () => {
   });
 
   it("reports failure and logs only the error code when the query fails", async (t) => {
-    const logError = t.mock.method(console, "error", () => {});
+    const logs = captureLogs(t);
     const ticket = new Ticket({
       save: unused,
       get: async () => {
@@ -134,7 +135,7 @@ describe("Ticket.getTicket", () => {
     const result = await ticket.getTicket(TICKET_ID);
 
     assert.deepEqual(result, { result: "failed" });
-    const logged = JSON.stringify(logError.mock.calls[0]?.arguments);
+    const logged = JSON.stringify(entriesAt(logs, "error")[0]);
     assert.match(logged, /57P01/);
     assert.doesNotMatch(logged, /customer@example\.com/);
   });
@@ -221,7 +222,7 @@ describe("Ticket.updateTicket", () => {
   });
 
   it("reports failure without updating when the ticket cannot be read", async (t) => {
-    t.mock.method(console, "error", () => {});
+    captureLogs(t);
     const ticket = new Ticket({
       save: unused,
       get: async () => {
@@ -236,7 +237,7 @@ describe("Ticket.updateTicket", () => {
   });
 
   it("reports failure and logs only the error code when the update fails", async (t) => {
-    const logError = t.mock.method(console, "error", () => {});
+    const logs = captureLogs(t);
     const ticket = new Ticket({
       save: unused,
       get: async () => rowsResult([{ ticket_id: TICKET_ID, status: "queued" }]),
@@ -248,6 +249,6 @@ describe("Ticket.updateTicket", () => {
     const result = await ticket.updateTicket("processing", TICKET_ID);
 
     assert.deepEqual(result, { result: "failed" });
-    assert.match(JSON.stringify(logError.mock.calls[0]?.arguments), /23514/);
+    assert.match(JSON.stringify(entriesAt(logs, "error")[0]), /23514/);
   });
 });

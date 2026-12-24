@@ -9,6 +9,7 @@ import { Ticket } from "./ticket-use-case.ts";
 import { createQueue } from "./queue.ts";
 import { SubmitTicket } from "./submit-ticket-use-case.ts";
 import { TicketQueries } from "./ticket-queries.ts";
+import { logger } from "./logger.ts";
 
 const port = Number(process.env.PORT ?? 3000);
 if (!Number.isInteger(port) || port <= 0) {
@@ -29,7 +30,7 @@ try {
 
 const queue = createQueue(redis, queueName);
 queue.on("error", (error) =>
-  console.error("queue error", { message: error.message }),
+  logger.error("queue error", { errorMessage: error.message }),
 );
 
 const ticket = new Ticket(db);
@@ -42,7 +43,7 @@ const useCases = {
 
 const webDir = join(import.meta.dirname, "../../web/dist");
 if (!existsSync(join(webDir, "index.html"))) {
-  console.warn("web UI not built: run `npm run build` in apps/web");
+  logger.warn("web UI not built: run `npm run build` in apps/web", { webDir });
 }
 
 const app = createApp(useCases, { webDir });
@@ -51,11 +52,11 @@ const server = app.listen(port, (error) => {
   if (error) {
     throw error;
   }
-  console.log(`api listening on port ${port}`);
+  logger.info("api listening", { port });
 });
 
 const shutdown = async (signal: string) => {
-  console.log(`${signal} received, shutting down`);
+  logger.info("shutting down", { signal });
   server.close();
   await queue.close();
   await Promise.allSettled([redis.quit(), db.close()]);

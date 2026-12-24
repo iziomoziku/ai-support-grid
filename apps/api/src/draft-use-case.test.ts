@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { QueryResult } from "pg";
 import { Draft } from "./draft-use-case.ts";
+import { captureLogs, entriesAt } from "./log-capture.ts";
 
 const TICKET_ID = "3f1c2a4e-8b7d-4c6e-9a1b-2d3e4f5a6b7c";
 const DRAFT_ID = "9b2e7c1d-4a5f-4e3b-8c6d-1f2a3b4c5d6e";
@@ -94,7 +95,7 @@ describe("Draft.saveDraft", () => {
   });
 
   it("reports a foreign key violation when the ticket does not exist", async (t) => {
-    const logError = t.mock.method(console, "error", () => {});
+    const logs = captureLogs(t);
     const draft = new Draft({
       save: async () => {
         throw dbError("23503");
@@ -106,11 +107,11 @@ describe("Draft.saveDraft", () => {
     const result = await draft.saveDraft(DRAFT_TEXT, TICKET_ID, JOB_ID);
 
     assert.deepEqual(result, { result: "foreign_key_violation" });
-    assert.equal(logError.mock.callCount(), 0);
+    assert.equal(entriesAt(logs, "error").length, 0);
   });
 
   it("reports failure and logs only the error code when the insert fails", async (t) => {
-    const logError = t.mock.method(console, "error", () => {});
+    const logs = captureLogs(t);
     const draft = new Draft({
       save: async () => {
         throw dbError("57P01");
@@ -122,7 +123,7 @@ describe("Draft.saveDraft", () => {
     const result = await draft.saveDraft(DRAFT_TEXT, TICKET_ID, JOB_ID);
 
     assert.deepEqual(result, { result: "failed" });
-    const logged = JSON.stringify(logError.mock.calls[0]?.arguments);
+    const logged = JSON.stringify(entriesAt(logs, "error")[0]);
     assert.match(logged, /57P01/);
     assert.doesNotMatch(logged, /refund for order/);
   });
@@ -168,7 +169,7 @@ describe("Draft.getDraft", () => {
   });
 
   it("reports failure and logs only the error code when the query fails", async (t) => {
-    const logError = t.mock.method(console, "error", () => {});
+    const logs = captureLogs(t);
     const draft = new Draft({
       save: unused,
       get: async () => {
@@ -180,7 +181,7 @@ describe("Draft.getDraft", () => {
     const result = await draft.getDraft(DRAFT_ID);
 
     assert.deepEqual(result, { result: "failed" });
-    assert.match(JSON.stringify(logError.mock.calls[0]?.arguments), /57P01/);
+    assert.match(JSON.stringify(entriesAt(logs, "error")[0]), /57P01/);
   });
 });
 
@@ -222,7 +223,7 @@ describe("Draft.findDraftForJob", () => {
   });
 
   it("reports failure and logs only the error code when the query fails", async (t) => {
-    const logError = t.mock.method(console, "error", () => {});
+    const logs = captureLogs(t);
     const draft = new Draft({
       save: unused,
       get: async () => {
@@ -232,6 +233,6 @@ describe("Draft.findDraftForJob", () => {
     });
 
     assert.deepEqual(await draft.findDraftForJob(TICKET_ID, JOB_ID), { result: "failed" });
-    assert.match(JSON.stringify(logError.mock.calls[0]?.arguments), /57P01/);
+    assert.match(JSON.stringify(entriesAt(logs, "error")[0]), /57P01/);
   });
 });

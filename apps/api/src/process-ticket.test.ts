@@ -19,6 +19,7 @@ import type {
   TicketService,
   TicketStatus,
 } from "./types.ts";
+import { captureLogs, entriesAt } from "./log-capture.ts";
 
 const TICKET_ID = "3f1c2a4e-8b7d-4c6e-9a1b-2d3e4f5a6b7c";
 const AI_URL = "http://ai-service.test";
@@ -72,6 +73,7 @@ const setup = ({
       calls.push(["update", to]);
       return updates[to] ?? { result: "updated" };
     },
+    saveTicketEvent: unused,
   };
   const draft: DraftService = {
     saveDraft: async (text, ticketId, jobId, missingInformation, sources) => {
@@ -278,27 +280,36 @@ describe("isFinalFailure", () => {
 describe("failure handler", () => {
   const recordingTicket = (result: Result<never> = { result: "updated" }) => {
     const updates: unknown[][] = [];
-    const ticket: Pick<TicketService, "updateTicket"> = {
+    const events: unknown[] = [];
+    const ticket: Pick<TicketService, "updateTicket" | "saveTicketEvent"> = {
       updateTicket: async (status, ticketId, details) => {
         updates.push([status, ticketId, details]);
         return result;
       },
+      saveTicketEvent: async (event) => {
+        events.push(event);
+        return { result: "created" };
+      },
     };
-    return { updates, onFailed: createFailureHandler(ticket) };
+    return { updates, events, onFailed: createFailureHandler(ticket) };
   };
 
   it("leaves the ticket alone when the job will be retried", async (t) => {
-    const warn = t.mock.method(console, "warn", () => {});
+    const logs = captureLogs(t);
     const { updates, onFailed } = recordingTicket();
 
     await onFailed(fakeJob({ attemptsMade: 2 }), new Error("Database error"));
 
     assert.deepEqual(updates, []);
-    assert.equal(warn.mock.callCount(), 1);
+    const warnings = entriesAt(logs, "warn");
+    assert.equal(warnings.length, 1);
+    assert.equal(warnings[0]?.ticketId, TICKET_ID);
+    assert.equal(warnings[0]?.attempt, 2);
+    assert.equal(warnings[0]?.errorMessage, "Database error");
   });
 
   it("marks the ticket failed with the error after the last attempt", async (t) => {
-    t.mock.method(console, "error", () => {});
+    captureLogs(t);
     const { updates, onFailed } = recordingTicket();
 
     await onFailed(fakeJob({ attemptsMade: 5 }), new Error("AI service unavailable"));
@@ -313,7 +324,7 @@ describe("failure handler", () => {
   });
 
   it("marks the ticket failed straight away for an unrecoverable error", async (t) => {
-    t.mock.method(console, "error", () => {});
+    captureLogs(t);
     const { updates, onFailed } = recordingTicket();
 
     await onFailed(fakeJob({ attemptsMade: 1 }), new UnrecoverableError("Ticket not found"));
@@ -323,15 +334,15 @@ describe("failure handler", () => {
   });
 
   it("logs when the ticket cannot be marked failed", async (t) => {
-    const logError = t.mock.method(console, "error", () => {});
+    const logs = captureLogs(t);
     const { onFailed } = recordingTicket({ result: "invalid_status" });
 
     await onFailed(fakeJob({ attemptsMade: 5 }), new Error("x"));
 
-    assert.match(
-      JSON.stringify(logError.mock.calls.map((call) => call.arguments)),
-      /could not mark ticket failed.*invalid_status/,
+    const entry = entriesAt(logs, "error").find(
+      (line) => line.message === "could not mark ticket failed",
     );
+    assert.equal(entry?.result, "invalid_status");
   });
 
   it("ignores a failure event without a job", async () => {

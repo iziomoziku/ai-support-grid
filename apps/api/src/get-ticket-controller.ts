@@ -1,6 +1,7 @@
 import { type Request, type Response } from "express";
 import { v4 as uuidv4 } from "uuid";
 import type { DraftService } from "./types.ts";
+import { logger } from "./logger.ts";
 
 export class DraftController {
   private draft: DraftService;
@@ -17,7 +18,7 @@ export class DraftController {
       `manual-${uuidv4()}`,
     );
 
-    console.log(result);
+    logger.info("manual draft saved", { ticketId: ticket_id, result: result.result });
 
     return res.status(200).json(result);
   };

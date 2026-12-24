@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { TicketQueries } from "./ticket-queries.ts";
+import { captureLogs } from "./log-capture.ts";
 
 const ticketId = "3f1c8a52-7a55-4f0e-9b39-0a5b7c1d2e3f";
 
@@ -95,7 +96,7 @@ describe("TicketQueries.getTicketDetail", () => {
   });
 
   it("reports a database error", async (t) => {
-    t.mock.method(console, "error", () => {});
+    captureLogs(t);
     const db = {
       get: async () => {
         throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });

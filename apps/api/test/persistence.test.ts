@@ -4,6 +4,7 @@ import { readdirSync } from "node:fs";
 import { errorCode, requireEnv } from "../src/config.ts";
 import type { CustomerRequest } from "../src/types.ts";
 import { createTestDatabase, MIGRATIONS_DIR } from "./setup-db.ts";
+import { captureLogs, entriesAt } from "../src/log-capture.ts";
 
 // Runs against a real Postgres. Each run drops and recreates a throwaway
 // database and applies every migration to it.
@@ -149,13 +150,13 @@ describe("tickets", () => {
   });
 
   it("reports failure and logs only the error code when Postgres rejects the insert", async (t) => {
-    const logError = t.mock.method(console, "error", () => {});
+    const logs = captureLogs(t);
     const ticket = new Ticket(db);
 
     const result = await ticket.saveTicket(newRequest({ subject: "s".repeat(300) }));
 
     assert.deepEqual(result, { result: "failed" });
-    const logged = JSON.stringify(logError.mock.calls[0]?.arguments);
+    const logged = JSON.stringify(entriesAt(logs, "error")[0]);
     assert.match(logged, /22001/);
     assert.doesNotMatch(logged, /customer@example\.com|refund order/);
     const { rows } = await db.get("select count(*)::int as count from tickets");

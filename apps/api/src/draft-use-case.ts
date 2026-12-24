@@ -2,6 +2,7 @@ import { validate } from "uuid";
 import { errorCode } from "./config.ts";
 import type { Database } from "./db.ts";
 import type { Result } from "./types.ts";
+import { logger } from "./logger.ts";
 
 export const PgError = {
   FOREIGN_KEY_VIOLATION: "23503",
@@ -42,7 +43,7 @@ export class Draft {
       if (code === PgError.FOREIGN_KEY_VIOLATION) {
         return { result: "foreign_key_violation" };
       }
-      console.error("error adding draft to db", { code });
+      logger.error("error adding draft to db", { ticketId, code });
       return { result: "failed" };
     }
   }
@@ -65,7 +66,10 @@ export class Draft {
       }
       return { result: "found", data: draft.draft_id };
     } catch (error) {
-      console.error("error finding draft for job", { code: errorCode(error) });
+      logger.error("error finding draft for job", {
+        ticketId,
+        code: errorCode(error),
+      });
       return { result: "failed" };
     }
   }
@@ -86,7 +90,10 @@ export class Draft {
       }
       return { result: "found", data: draft.draft };
     } catch (error) {
-      console.error("error getting draft from db", { code: errorCode(error) });
+      logger.error("error getting draft from db", {
+        draftId,
+        code: errorCode(error),
+      });
       return { result: "failed" };
     }
   }
